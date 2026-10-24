@@ -80,7 +80,7 @@ def test_pauses_for_review_then_completes(setup):
     assert graph.get_state(config).next == ()
     assert store.status == "completed"
     assert store.report
-    assert summarize(store.findings)["false_positives"] == 2
+    assert summarize(store.findings)["rejected"] == 2
     assert store.steps.count(("review_gate", "Paused")) == 1
     assert store.steps.count(("review_gate", "Resumed")) == 1
 

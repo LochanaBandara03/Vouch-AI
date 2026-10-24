@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { SeverityBadge } from "@/components/Badges";
 import { Kpi, KpiGrid } from "@/components/KpiGrid";
+import ReviewReport from "@/components/ReviewReport";
 import Shell from "@/components/Shell";
 import { api, Finding, ReviewSummary } from "@/lib/api";
 
@@ -27,11 +28,13 @@ function Queue() {
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
 
   const load = useCallback(async () => {
     const [queue, s] = await Promise.all([api.reviewQueue(), api.reviewSummary()]);
     setItems(queue);
     setSummary(s);
+    setRefreshKey((k) => k + 1);
   }, []);
   useEffect(() => { load().catch((e) => setError(e.message)); }, [load]);
 
@@ -100,6 +103,8 @@ function Queue() {
           </div>
         ))}
       </section>
+
+      <ReviewReport refreshKey={refreshKey} />
     </div>
   );
 }
