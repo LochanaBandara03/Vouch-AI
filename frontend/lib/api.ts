@@ -15,7 +15,8 @@ export const homeFor = (role: Role) => (role === "reviewer" ? "/review" : "/audi
 export type Dataset = { id: string; name: string; row_counts: Record<string, number>; created_at: string };
 export type Step = { id: number; agent: string; action: string; detail: unknown; created_at: string };
 export type Run = {
-  id: string; dataset_id: string; status: string; current_step: string | null;
+  id: string; dataset_id: string; dataset_name?: string | null; findings_count?: number;
+  status: string; current_step: string | null;
   scope: string | null; summary: Record<string, unknown> | null; created_at: string;
   plan?: { checks: string[]; reason: string } | null; report?: string | null; error?: string | null;
   steps?: Step[];
@@ -25,6 +26,11 @@ export type Finding = {
   record_type: string; record_id: string; evidence: Record<string, unknown>;
   explanation: string | null; confidence: number; requires_review: boolean;
   status: "open" | "pending_review" | "approved" | "rejected"; review_note: string | null;
+};
+export type AuditsSummary = {
+  runs_this_month: number; runs_last_month: number; open_findings: number; datasets: number;
+  awaiting_review: number; value_flagged: number;
+  by_rule: { rule_id: string; severity: "high" | "medium" | "low"; count: number }[];
 };
 export type User = {
   id: string; email: string | null; role: Role; status: UserStatus;
@@ -66,6 +72,7 @@ export const api = {
   run: (id: string) => request<Run>(`/runs/${id}`),
   startRun: (dataset_id: string, scope: string | null) =>
     request<{ id: string }>("/runs", json("POST", { dataset_id, scope })),
+  auditsSummary: () => request<AuditsSummary>("/dashboard/audits"),
   findings: (runId: string) => request<Finding[]>(`/runs/${runId}/findings`),
   reviewQueue: () => request<Finding[]>("/findings/review-queue"),
   review: (id: string, decision: "approved" | "rejected", note: string) =>

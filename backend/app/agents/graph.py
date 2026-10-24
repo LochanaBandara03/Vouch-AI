@@ -25,7 +25,12 @@ def build_graph(store: Store, checkpointer, llm=None):
         run_id, org_id = state["run_id"], state["org_id"]
         store.set_status(run_id, "detecting", "detector")
         frames = store.load_frames(state["dataset_id"], org_id)
-        findings = run_rules(frames, state["checks"])
+        store.add_step(run_id, org_id, "detector", "load", {"rows": {t: len(df) for t, df in frames.items()}})
+        findings = []
+        for rule_id in state["checks"]:  # one step per rule, so the run page can show live progress
+            found = run_rules(frames, [rule_id])
+            store.add_step(run_id, org_id, "detector", "rule", {"rule_id": rule_id, "findings": len(found)})
+            findings.extend(found)
         for f in findings:
             f["explanation"] = explain(f)
         store.save_findings(run_id, org_id, findings)
@@ -54,6 +59,7 @@ def build_graph(store: Store, checkpointer, llm=None):
         run_id, org_id = state["run_id"], state["org_id"]
         store.set_status(run_id, "reporting", "reporter")
         summary = store.summary(run_id)
+        store.add_step(run_id, org_id, "reporter", "summarise", {"model": llm is not None})
         report = write_report(llm, summary, store.top_findings(run_id) if llm is not None else [])
         store.add_step(run_id, org_id, "reporter", "report", summary)
         store.complete(run_id, summary, report)

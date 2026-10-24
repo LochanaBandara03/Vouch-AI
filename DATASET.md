@@ -1,5 +1,20 @@
 # Synthetic dataset
 
+> **Status.** This file is the target design. What `generate.py` produces today:
+>
+> | Part | State |
+> |---|---|
+> | Tables incl. `audit_logs`, seven anomaly types, answer key | built |
+> | Chronological renumbering of payment and entry IDs (leakage control) | built |
+> | Hard negatives for the seven rules (`--hard`): month-end weekend postings, repeat orders, within-tolerance variance, instalments, at-limit approvals, monthly rent, late-evening logins | built, written to private `negatives.csv` |
+> | Data-creation agent (`create_dataset.py`) | built |
+> | `round_amount`, `split_payment`, `bank_change_before_payment`, `approval_log_mismatch`, `approval_after_payment`, delegated approvals | not built: no rule code yet |
+> | `policies/company_policies.md` | not written (final-phase RAG) |
+>
+> Numbers below (93 labels, 0.87 / 0.96) describe the full target, not the current output. Current
+> output with `--hard`, seed 42, 600 POs: 51 labels, 120 negative records, duplicate_payment
+> precision 0.62, off_hours_posting precision 0.50, recall 1.00 everywhere.
+
 `generate.py` builds one fictional company's year of procure-to-pay activity,
 plants known problems, and writes an answer key. Default size (`--pos 1500`,
 seed 42): about 13,500 rows across seven tables.
@@ -91,3 +106,20 @@ by the upload endpoint.
 `--pos 5000` gives about 40,000 rows. `--seed` changes everything. To make the
 task harder, add anomaly types to `generate.py`, register a rule in
 `backend/app/rules/financial.py`, and re-run `evaluate.py`.
+
+## Data-creation agent
+
+`data_gen/create_dataset.py` turns a plain-English request into a dataset:
+
+```
+cd backend
+uv run python ../data_gen/create_dataset.py "realistic data, 800 purchase orders, no ghost vendors" --out ../data_gen/out
+```
+
+A LangGraph workflow, `interpret -> generate -> verify`. The LLM (`LLM_MODEL`) only fills in a
+spec: size, anomaly counts, which hard negatives. The spec is clamped (100-5,000 POs, at most 50
+per kind, unknown names dropped, counts scaled to fit the size), then the seeded generator writes
+every row and label. Without an LLM, or on error, a keyword parser reads the size and whether the
+request asks for hard or realistic data. `verify` checks that everything asked for was planted, that
+note text carries no record IDs, that labelled IDs are spread out, and prints precision and recall.
+It also writes `spec.json` and `evaluation.json` beside the CSVs. `--seed` fixes the seed.

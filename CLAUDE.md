@@ -8,7 +8,8 @@ Read `ARCHITECTURE.md` before changing structure and `DATASET.md` before touchin
 
 ```
 supabase/schema.sql      tables, roles, sign-up trigger, RLS, realtime
-data_gen/                generate.py (seeded data + labels.csv), evaluate.py (precision/recall)
+data_gen/                generate.py (seeded data, labels.csv, negatives.csv), evaluate.py (precision/recall),
+                         create_dataset.py (data-creation agent)
 backend/app/             FastAPI: core/, rules/, agents/, services/, api/routes/
 backend/tests/           workflow test (in-memory checkpointer + fake store)
 frontend/                Next.js 15, React 19, Tailwind 4: landing, login, audits, runs, review, admin

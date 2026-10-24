@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "data_gen"))
 from generate import generate  # noqa: E402
 
 from app.agents.graph import build_graph  # noqa: E402
+from app.rules.financial import RULES  # noqa: E402
 from app.services.store import status_for, summarize  # noqa: E402
 
 
@@ -82,6 +83,16 @@ def test_pauses_for_review_then_completes(setup):
     assert summarize(store.findings)["false_positives"] == 2
     assert store.steps.count(("review_gate", "Paused")) == 1
     assert store.steps.count(("review_gate", "Resumed")) == 1
+
+
+def test_logs_live_progress_steps(setup):
+    store, graph, state, config, _ = setup
+    graph.invoke(state, config)
+
+    assert store.steps.count(("detector", "load")) == 1
+    assert store.steps.count(("detector", "rule")) == len(RULES)
+    order = [s for s in store.steps if s[0] == "detector"]
+    assert order[0] == ("detector", "load") and order[-1] == ("detector", "detect")
 
 
 def test_skips_review_when_nothing_high_risk(setup):

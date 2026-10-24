@@ -36,8 +36,11 @@ def start(body: StartRun, background: BackgroundTasks, request: Request,
 def list_runs(user: CurrentUser = Depends(get_current_user), pool: ConnectionPool = Depends(get_pool)):
     with pool.connection() as conn:
         return conn.execute(
-            "select id, dataset_id, status, current_step, scope, summary, created_at from audit_runs "
-            "where org_id = %s order by created_at desc", (user.org_id,)).fetchall()
+            "select r.id, r.dataset_id, d.name as dataset_name, r.status, r.current_step, r.scope, r.summary, "
+            "r.created_at, (select count(*) from findings f where f.run_id = r.id and f.status <> 'rejected') "
+            "as findings_count "
+            "from audit_runs r left join datasets d on d.id = r.dataset_id "
+            "where r.org_id = %s order by r.created_at desc limit 100", (user.org_id,)).fetchall()
 
 
 @router.get("/runs/{run_id}")

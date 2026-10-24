@@ -117,7 +117,14 @@ uv run python ../data_gen/generate.py --out ../data_gen/out
 ```
 
 This writes one CSV per table plus `labels.csv`, the private answer key. The API ignores
-`labels.csv` if it is uploaded.
+`labels.csv` if it is uploaded. Add `--hard` to also plant legitimate look-alikes (near-misses)
+and write `negatives.csv`.
+
+To describe the data you want in plain English, use the data-creation agent:
+
+```
+uv run python ../data_gen/create_dataset.py "realistic data, 800 purchase orders" --out ../data_gen/out
+```
 
 ## Demo script
 
@@ -143,9 +150,9 @@ The workflow test uses an in-memory checkpointer and a fake store. It checks tha
 pauses at the review gate, that the finding count matches the labels, that resuming completes
 the run, that rejected findings are counted as false positives, and that "Paused" is logged once.
 
-The generated data is clean, so the rules score 1.00 precision and recall. That is a
-correctness check, not an accuracy result. Meaningful evaluation needs the harder dataset
-in [DATASET.md](DATASET.md).
+On the default clean data the rules score 1.00 precision and recall. That is a correctness
+check, not an accuracy result. Use `evaluate.py --hard` for a meaningful one: it plants
+look-alikes and reports how each rule handles them.
 
 ## Status
 
@@ -180,8 +187,8 @@ frontend/lib/            Supabase client, typed API client
 - Each run loads the whole dataset into pandas, which suits up to hundreds of thousands of rows.
 - All sign-ups join one demo organisation. Multi-organisation onboarding is not built.
 - Rejected findings do not yet feed back into rule thresholds.
-- The generator in this repo plants the seven architecture anomalies only. The extra rules and
-  hard negatives in [DATASET.md](DATASET.md) are not generated yet.
+- The generator plants the seven architecture anomalies and hard negatives for them. The five
+  extra rules in [DATASET.md](DATASET.md) have no rule code yet, so they are not generated.
 
 ## Roadmap
 

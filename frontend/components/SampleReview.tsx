@@ -1,5 +1,6 @@
 import { SeverityBadge } from "@/components/Badges";
-import { KpiGrid, SampleNotice } from "@/components/SampleNotice";
+import { KpiGrid } from "@/components/KpiGrid";
+import { SampleNotice } from "@/components/SampleNotice";
 import { REVIEW_KPIS, REVIEW_QUEUE } from "@/lib/sample";
 
 export default function SampleReview() {

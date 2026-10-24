@@ -73,7 +73,8 @@ flowchart TB
 
 ```
 supabase/schema.sql          tables, roles, sign-up trigger, RLS, realtime publication
-data_gen/generate.py         synthetic data, injected anomalies, labels.csv answer key
+data_gen/generate.py         synthetic data, injected anomalies, hard negatives, labels.csv answer key
+data_gen/create_dataset.py   data-creation agent (LangGraph: interpret, generate, verify)
 data_gen/evaluate.py         precision / recall of the rules against labels.csv
 backend/app/
   main.py                    app startup: DB pool, checkpointer, graph
@@ -90,7 +91,7 @@ backend/app/
   services/store.py          Store protocol and PgStore (all agent DB access)
   services/runs.py           start_run(), resume_run()
   services/tables.py         uploadable tables and their columns
-  api/routes/                datasets, runs, findings, admin
+  api/routes/                datasets, runs, findings, dashboard, admin
 backend/tests/               workflow test with an in-memory checkpointer
 frontend/app/                login, audits, runs/[id], review, admin pages
 frontend/components/         Shell (auth gate + nav), status and severity badges
@@ -340,7 +341,8 @@ All endpoints except `/health` require `Authorization: Bearer <JWT>`.
 | GET | `/datasets` | any | List the organisation's datasets |
 | POST | `/datasets` | admin, auditor | Multipart upload: `name` plus six CSVs named after their tables. Loaded with `COPY` in one transaction. Unknown files such as `labels.csv` are ignored. |
 | POST | `/runs` | admin, auditor | Start an audit `{dataset_id, scope}`. Returns `202` and runs in the background. |
-| GET | `/runs` | any | List runs |
+| GET | `/runs` | any | List runs (latest 100) with `dataset_name` and `findings_count` |
+| GET | `/dashboard/audits` | any | Audits dashboard figures: runs this and last month, open findings, datasets, awaiting review, value flagged, findings by rule. Counts the latest run per dataset. |
 | GET | `/runs/{id}` | any | Run with its agent steps |
 | GET | `/runs/{id}/findings?status=` | any | Findings ordered by severity |
 | POST | `/runs/{id}/resume` | admin, reviewer | Manual resume; `409` if findings are still pending |
@@ -358,7 +360,7 @@ Interactive docs are served at `/docs` while the backend runs.
 |---|---|---|
 | `/` | public | Landing page: what the system does, how it works, links to sign in |
 | `/login` | public | Sign in or create an account |
-| `/audits` | any | Upload a dataset, start an audit, list runs |
+| `/audits` | admin, auditor | Dashboard (key figures, findings by rule, recent runs) with a Start audit panel: import the CSVs, pick a dataset, run |
 | `/runs/[id]` | any | Live agent steps, plan reason, findings, report |
 | `/review` | admin, reviewer | Confirm or reject high-risk findings with a note |
 | `/admin` | admin | Change user roles |

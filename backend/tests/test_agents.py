@@ -43,6 +43,11 @@ def test_reporter_uses_llm_text_when_numbers_match():
     assert write_report(FakeLLM(text=text), SUMMARY, TOP) == text
 
 
+def test_reporter_accepts_findings_raised_total():
+    text = "14 findings were raised; 2 were rejected, leaving 12."
+    assert write_report(FakeLLM(text=text), SUMMARY, TOP) == text
+
+
 def test_reporter_rejects_invented_numbers_and_errors():
     assert write_report(FakeLLM(text="We found 99 issues."), SUMMARY, TOP) == template_report(SUMMARY)
     assert write_report(FakeLLM(error=True), SUMMARY, TOP) == template_report(SUMMARY)

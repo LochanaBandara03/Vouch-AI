@@ -1,13 +1,16 @@
-"""Synthetic procure-to-pay data with injected anomalies and an answer key.
+"""Synthetic procure-to-pay data with injected anomalies, hard negatives and an answer key.
 
     python generate.py --pos 600 --seed 42 --out out/
+    python generate.py --pos 600 --seed 42 --hard --out out/    # adds hard negatives
 
-Writes one CSV per table plus labels.csv (the private answer key, never uploaded).
+Writes one CSV per table plus two private files that are never uploaded:
+labels.csv (the real anomalies) and negatives.csv (legitimate records that look suspicious).
 """
 from __future__ import annotations
 
 import argparse
 import random
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -17,17 +20,50 @@ ROLES = [("clerk", 5_000, 10), ("manager", 25_000, 8), ("director", 100_000, 5),
 DEPARTMENTS = ["Procurement", "Finance", "Operations", "IT", "Facilities"]
 COUNTRIES = ["US", "UK", "DE", "IN", "SG", "AE"]
 YEAR = 2025
+DUPLICATE_WINDOW_DAYS = 7
 
-# (rule_id, count, record_type)
-INJECTIONS = [
-    ("duplicate_payment", 8, "payment"),
-    ("invoice_po_mismatch", 8, "invoice"),
-    ("segregation_of_duties", 8, "payment"),
-    ("approval_limit_breach", 8, "payment"),
-    ("off_hours_posting", 8, "journal_entry"),
-    ("unrecorded_payment", 6, "payment"),
-]
-GHOST_COUNT = 5
+# rule_id -> how many to plant by default
+DEFAULT_COUNTS = {
+    "duplicate_payment": 8,
+    "invoice_po_mismatch": 8,
+    "segregation_of_duties": 8,
+    "approval_limit_breach": 8,
+    "off_hours_posting": 8,
+    "unrecorded_payment": 6,
+    "ghost_vendor": 5,
+}
+
+# Legitimate records that stress the rules. Planted only when asked for (see HARD_DEFAULTS).
+#   month_end_weekend_postings  the off-hours rule flags them; Finance posts at close, so reviewers reject
+#   repeat_orders               the duplicate rule flags them; genuine repeat purchases, reviewers reject
+#   within_tolerance_variance   invoice 3-4.5% over the PO; the mismatch rule must stay quiet
+#   instalments                 one invoice paid in 2-3 parts; no rule should flag them
+#   at_limit_approvals          amount exactly equals the approver's limit; not a breach
+#   recurring_rent              identical monthly payments; the duplicate window must not catch them
+#   late_evening_logins         background noise in audit_logs
+NEGATIVE_KINDS = (
+    "month_end_weekend_postings", "repeat_orders", "within_tolerance_variance",
+    "instalments", "at_limit_approvals", "recurring_rent", "late_evening_logins",
+)
+HARD_DEFAULTS = {
+    "month_end_weekend_postings": 8, "repeat_orders": 5, "within_tolerance_variance": 20,
+    "instalments": 6, "at_limit_approvals": 6, "recurring_rent": 12, "late_evening_logins": 15,
+}
+
+RECORD_TYPES = {
+    "duplicate_payment": "payment", "invoice_po_mismatch": "invoice",
+    "segregation_of_duties": "payment", "approval_limit_breach": "payment",
+    "off_hours_posting": "journal_entry", "unrecorded_payment": "payment",
+    "ghost_vendor": "payment",
+}
+
+
+@dataclass
+class Dataset:
+    frames: dict[str, pd.DataFrame]
+    labels: pd.DataFrame      # real anomalies: anomaly_id, rule_id, record_type, record_id, note
+    negatives: pd.DataFrame   # legitimate look-alikes: kind, rule_id, record_type, record_id, expected, note
+    planted: dict[str, int]   # what was actually planted, by rule and by negative kind
 
 
 def _business_time(rng: random.Random, day: datetime) -> datetime:
@@ -45,6 +81,19 @@ def _amount(rng: random.Random) -> float:
 
 
 def generate(pos: int = 600, seed: int = 42) -> tuple[dict[str, pd.DataFrame], pd.DataFrame]:
+    """Clean data with the default anomalies and no hard negatives."""
+    data = build(pos, seed)
+    return data.frames, data.labels
+
+
+def build(pos: int = 600, seed: int = 42, counts: dict[str, int] | None = None,
+          negatives: dict[str, int] | None = None) -> Dataset:
+    counts = {**DEFAULT_COUNTS, **(counts or {})}
+    neg = {kind: 0 for kind in NEGATIVE_KINDS}
+    neg.update(negatives or {})
+    unknown = (set(counts) - set(DEFAULT_COUNTS)) | (set(neg) - set(NEGATIVE_KINDS))
+    if unknown:
+        raise ValueError(f"unknown anomaly or negative kinds: {sorted(unknown)}")
     rng = random.Random(seed)
 
     employees = []
@@ -71,6 +120,13 @@ def generate(pos: int = 600, seed: int = 42) -> tuple[dict[str, pd.DataFrame], p
     } for n in range(1, 61)]
 
     purchase_orders, invoices, payments, journal = [], [], [], []
+
+    def add_journal(pay: dict) -> None:
+        journal.append({"entry_id": f"JE{len(journal) + 1:05d}", "payment_id": pay["payment_id"],
+                        "account": "AP-2000", "debit": pay["amount"], "credit": 0.0,
+                        "posted_at": pay["paid_at"] + timedelta(minutes=rng.randint(5, 60)),
+                        "posted_by": rng.choice(finance)})
+
     start = datetime(YEAR, 1, 1)
     for n in range(1, pos + 1):
         amount = _amount(rng)
@@ -87,16 +143,38 @@ def generate(pos: int = 600, seed: int = 42) -> tuple[dict[str, pd.DataFrame], p
         payments.append({"payment_id": pay_id, "invoice_id": inv_id, "vendor_id": vendor,
                          "amount": amount, "paid_at": paid_at, "created_by": creator,
                          "approved_by": approver_for(amount, creator)})
-        journal.append({"entry_id": f"JE{n:05d}", "payment_id": pay_id, "account": "AP-2000",
-                        "debit": amount, "credit": 0.0,
-                        "posted_at": paid_at + timedelta(minutes=rng.randint(5, 60)),
-                        "posted_by": rng.choice(finance)})
+        add_journal(payments[-1])
 
-    pay_idx = {p["payment_id"]: i for i, p in enumerate(payments)}
+    po_idx = {p["po_id"]: n for n, p in enumerate(purchase_orders)}
     inv_idx = {i["invoice_id"]: n for n, i in enumerate(invoices)}
     je_idx = {j["payment_id"]: n for n, j in enumerate(journal)}
 
-    # Each anomaly goes into a different clean payment, so labels never overlap.
+    def new_chain(vendor: str, amount: float, creator: str, paid_at: datetime) -> dict:
+        """A complete, legitimate PO -> invoice -> payment -> journal chain."""
+        n = len(purchase_orders) + 1
+        po_id, inv_id = f"PO{n:05d}", f"INV{n:05d}"
+        created_at = _business_time(rng, paid_at - timedelta(days=rng.randint(30, 45)))
+        invoice_date = created_at + timedelta(days=rng.randint(3, 20))
+        purchase_orders.append({"po_id": po_id, "vendor_id": vendor, "created_by": creator,
+                                "amount": amount, "created_at": created_at})
+        invoices.append({"invoice_id": inv_id, "po_id": po_id, "vendor_id": vendor,
+                         "amount": amount, "invoice_date": invoice_date.date()})
+        pay = {"payment_id": f"PAY{len(payments) + 1:05d}", "invoice_id": inv_id, "vendor_id": vendor,
+               "amount": amount, "paid_at": paid_at, "created_by": creator,
+               "approved_by": approver_for(amount, creator)}
+        payments.append(pay)
+        add_journal(pay)
+        return pay
+
+    def set_amount(p: dict, amount: float, po: bool) -> None:
+        invoice = invoices[inv_idx[p["invoice_id"]]]
+        invoice["amount"] = amount
+        if po:
+            purchase_orders[po_idx[invoice["po_id"]]]["amount"] = amount
+        p["amount"] = amount
+        journal[je_idx[p["payment_id"]]]["debit"] = amount
+
+    # Each anomaly and negative goes into a different clean payment, so labels never overlap.
     free = list(range(len(payments)))
     rng.shuffle(free)
 
@@ -107,28 +185,36 @@ def generate(pos: int = 600, seed: int = 42) -> tuple[dict[str, pd.DataFrame], p
         return [payments[i] for i in picked]
 
     labels: list[tuple[str, str, str, str]] = []
+    negs: list[tuple[str, str, str, str, str, str]] = []
 
     def label(rule: str, rtype: str, rid: str, note: str):
         labels.append((rule, rtype, rid, note))
 
+    def negative(kind: str, rule: str, rtype: str, rid: str, expected: str, note: str):
+        negs.append((kind, rule, rtype, rid, expected, note))
+
     # Pools that need a specific amount are drawn first.
-    breach = take(8, lambda p: p["amount"] > 5_000)
-    sod = take(8, lambda p: p["amount"] <= 25_000)
-    dup = take(8)
-    mismatch = take(8)
-    offhours = take(8)
-    unrecorded = take(6)
+    breach = take(counts["approval_limit_breach"], lambda p: p["amount"] > 5_000)
+    sod = take(counts["segregation_of_duties"], lambda p: p["amount"] <= 25_000)
+    dup = take(counts["duplicate_payment"])
+    mismatch = take(counts["invoice_po_mismatch"])
+    offhours = take(counts["off_hours_posting"])
+    unrecorded = take(counts["unrecorded_payment"])
+    at_limit = take(neg["at_limit_approvals"])
+    variance = take(neg["within_tolerance_variance"])
+    instal = take(neg["instalments"], lambda p: p["amount"] >= 1_000)
+    repeat = take(neg["repeat_orders"])
+    weekend = take(neg["month_end_weekend_postings"])
 
     for p in dup:
-        copy_n = len(payments) + 1
-        paid_at = _business_time(rng, p["paid_at"] + timedelta(days=rng.randint(1, 5)))
-        new = {**p, "payment_id": f"PAY{copy_n:05d}", "paid_at": paid_at}
+        while True:  # stay inside the rule's window even after skipping a weekend
+            paid_at = _business_time(rng, p["paid_at"] + timedelta(days=rng.randint(1, 5)))
+            if paid_at - p["paid_at"] <= timedelta(days=DUPLICATE_WINDOW_DAYS - 0.5):
+                break
+        new = {**p, "payment_id": f"PAY{len(payments) + 1:05d}", "paid_at": paid_at}
         payments.append(new)
-        journal.append({"entry_id": f"JE{copy_n:05d}", "payment_id": new["payment_id"],
-                        "account": "AP-2000", "debit": p["amount"], "credit": 0.0,
-                        "posted_at": paid_at + timedelta(minutes=rng.randint(5, 60)),
-                        "posted_by": rng.choice(finance)})
-        label("duplicate_payment", "payment", new["payment_id"], f"copy of {p['payment_id']}")
+        add_journal(new)
+        label("duplicate_payment", "payment", new["payment_id"], "copy of an earlier payment")
 
     for p in mismatch:
         factor = 1 + rng.uniform(0.12, 0.40)
@@ -163,11 +249,75 @@ def generate(pos: int = 600, seed: int = 42) -> tuple[dict[str, pd.DataFrame], p
                                                  minutes=rng.randint(0, 59))
         label("off_hours_posting", "journal_entry", entry["entry_id"], "posted out of hours")
 
+    # Hard negatives. They run before the unrecorded pops, which shift journal positions.
+    for p in at_limit:
+        boss = rng.choice([e for e in employees
+                           if e["role"] in ("clerk", "manager") and e["employee_id"] != p["created_by"]])
+        set_amount(p, float(boss["approval_limit"]), po=True)
+        p["approved_by"] = boss["employee_id"]
+        negative("at_limit_approvals", "approval_limit_breach", "payment", p["payment_id"],
+                 "clean", "amount equals the approver's limit")
+
+    for p in variance:
+        set_amount(p, round(p["amount"] * (1 + rng.uniform(0.03, 0.045)), 2), po=False)
+        p["approved_by"] = approver_for(p["amount"], p["created_by"])
+        negative("within_tolerance_variance", "invoice_po_mismatch", "invoice", p["invoice_id"],
+                 "clean", "invoice 3-4.5% over the PO, inside the 5% tolerance")
+
+    for p in instal:
+        total = p["amount"]
+        first = round(total * rng.uniform(0.30, 0.50), 2)
+        second = round(total * rng.uniform(0.20, 0.30), 2) if rng.random() < 0.5 else 0.0
+        parts = [first, second, round(total - first - second, 2)] if second else [first, round(total - first, 2)]
+        approver = approver_for(total, p["created_by"])  # the limit covers the whole invoice
+        set_amount(p, parts[0], po=False)
+        invoices[inv_idx[p["invoice_id"]]]["amount"] = total
+        p["approved_by"] = approver
+        negative("instalments", "approval_limit_breach", "payment", p["payment_id"],
+                 "clean", "first instalment of one invoice")
+        paid_at = p["paid_at"]
+        for part in parts[1:]:
+            paid_at = _business_time(rng, paid_at + timedelta(days=rng.randint(14, 30)))
+            more = {**p, "payment_id": f"PAY{len(payments) + 1:05d}", "amount": part, "paid_at": paid_at}
+            payments.append(more)
+            add_journal(more)
+            negative("instalments", "approval_limit_breach", "payment", more["payment_id"],
+                     "clean", "later instalment of one invoice")
+
+    for p in repeat:
+        while True:
+            paid_at = _business_time(rng, p["paid_at"] + timedelta(days=rng.randint(2, 5)))
+            if paid_at - p["paid_at"] <= timedelta(days=DUPLICATE_WINDOW_DAYS - 0.5):
+                break
+        again = new_chain(p["vendor_id"], p["amount"], rng.choice(creators), paid_at)
+        negative("repeat_orders", "duplicate_payment", "payment", again["payment_id"],
+                 "flagged", "genuine repeat order on its own PO and invoice")
+
+    for p in weekend:
+        entry = journal[je_idx[p["payment_id"]]]
+        paid = p["paid_at"]
+        month_end = (paid.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+        close = month_end - timedelta(days=(month_end.weekday() - 5) % 7)  # last Saturday of the month
+        if close.date() <= paid.date():
+            close += timedelta(days=7)
+        entry["posted_at"] = close.replace(hour=rng.randint(9, 15), minute=rng.randint(0, 59))
+        entry["posted_by"] = rng.choice(finance)
+        negative("month_end_weekend_postings", "off_hours_posting", "journal_entry", entry["entry_id"],
+                 "flagged", "Finance posts at month-end close")
+
+    if neg["recurring_rent"]:
+        landlord = rng.choice(vendors)["vendor_id"]
+        clerk = rng.choice(creators)
+        for month in range(1, min(neg["recurring_rent"], 12) + 1):
+            rent = new_chain(landlord, 12_000.00, clerk, _business_time(rng, datetime(YEAR, month, 1)))
+            negative("recurring_rent", "duplicate_payment", "payment", rent["payment_id"],
+                     "clean", "fixed monthly rent")
+
     for p in unrecorded:
         journal.pop(next(n for n, j in enumerate(journal) if j["payment_id"] == p["payment_id"]))
         label("unrecorded_payment", "payment", p["payment_id"], "no journal entry")
 
-    for g in range(GHOST_COUNT):
+    for g in range(counts["ghost_vendor"]):
         vid = f"V{61 + g:03d}"
         created = _business_time(rng, datetime(YEAR, rng.randint(6, 11), rng.randint(1, 28)))
         vendors.append({"vendor_id": vid, "name": f"Vendor {61 + g} Ltd", "country": rng.choice(COUNTRIES),
@@ -175,15 +325,28 @@ def generate(pos: int = 600, seed: int = 42) -> tuple[dict[str, pd.DataFrame], p
         amount = _amount(rng)
         creator = rng.choice(creators)
         paid_at = _business_time(rng, created + timedelta(days=rng.randint(2, 15)))
-        n = len(payments) + 1
-        payments.append({"payment_id": f"PAY{n:05d}", "invoice_id": None, "vendor_id": vid,
-                         "amount": amount, "paid_at": paid_at, "created_by": creator,
-                         "approved_by": approver_for(amount, creator)})
-        journal.append({"entry_id": f"JE{n:05d}", "payment_id": f"PAY{n:05d}", "account": "AP-2000",
-                        "debit": amount, "credit": 0.0,
-                        "posted_at": paid_at + timedelta(minutes=rng.randint(5, 60)),
-                        "posted_by": rng.choice(finance)})
-        label("ghost_vendor", "payment", f"PAY{n:05d}", "vendor has no purchase orders")
+        pay = {"payment_id": f"PAY{len(payments) + 1:05d}", "invoice_id": None, "vendor_id": vid,
+               "amount": amount, "paid_at": paid_at, "created_by": creator,
+               "approved_by": approver_for(amount, creator)}
+        payments.append(pay)
+        add_journal(pay)
+        label("ghost_vendor", "payment", pay["payment_id"], "vendor has no purchase orders")
+
+    # Renumber payments and entries in time order so IDs reveal nothing about what was planted.
+    pay_map = {p["payment_id"]: f"PAY{n:05d}" for n, p in
+               enumerate(sorted(payments, key=lambda p: (p["paid_at"], p["payment_id"])), 1)}
+    for p in payments:
+        p["payment_id"] = pay_map[p["payment_id"]]
+    payments.sort(key=lambda p: p["payment_id"])
+    for j in journal:
+        j["payment_id"] = pay_map[j["payment_id"]]
+    journal.sort(key=lambda j: j["payment_id"])
+    je_map = {}
+    for n, j in enumerate(journal, 1):
+        je_map[j["entry_id"]] = j["entry_id"] = f"JE{n:05d}"
+
+    def remap(rtype: str, rid: str) -> str:
+        return {"payment": pay_map, "journal_entry": je_map}.get(rtype, {}).get(rid, rid)
 
     logs = []
     for p in payments:
@@ -191,6 +354,16 @@ def generate(pos: int = 600, seed: int = 42) -> tuple[dict[str, pd.DataFrame], p
                                  ("payment_approve", p["approved_by"], p["paid_at"] - timedelta(minutes=30))):
             logs.append({"log_id": f"LOG{len(logs) + 1:06d}", "ts": ts, "user_id": user, "action": action,
                          "entity_type": "payment", "entity_id": p["payment_id"], "detail": ""})
+    for _ in range(neg["late_evening_logins"]):
+        user = rng.choice(finance)
+        day = start + timedelta(days=rng.randint(0, 360))
+        logs.append({"log_id": f"LOG{len(logs) + 1:06d}",
+                     "ts": day + timedelta(hours=rng.randint(19, 23), minutes=rng.randint(0, 59)),
+                     "user_id": user, "action": "login", "entity_type": "session", "entity_id": user,
+                     "detail": ""})
+    logs.sort(key=lambda r: r["ts"])
+    for n, row in enumerate(logs, 1):
+        row["log_id"] = f"LOG{n:06d}"
 
     frames = {
         "employees": pd.DataFrame(employees), "vendors": pd.DataFrame(vendors),
@@ -207,26 +380,45 @@ def generate(pos: int = 600, seed: int = 42) -> tuple[dict[str, pd.DataFrame], p
     frames["audit_logs"]["ts"] = pd.to_datetime(frames["audit_logs"]["ts"])
 
     answer_key = pd.DataFrame(
-        [(f"A{n:03d}", *row) for n, row in enumerate(labels, 1)],
+        [(f"A{n:03d}", rule, rtype, remap(rtype, rid), note) for n, (rule, rtype, rid, note) in enumerate(labels, 1)],
         columns=["anomaly_id", "rule_id", "record_type", "record_id", "note"],
     )
-    return frames, answer_key
+    negatives_key = pd.DataFrame(
+        [(kind, rule, rtype, remap(rtype, rid), expected, note) for kind, rule, rtype, rid, expected, note in negs],
+        columns=["kind", "rule_id", "record_type", "record_id", "expected", "note"],
+    )
+    planted = {rule: int((answer_key["rule_id"] == rule).sum()) for rule in DEFAULT_COUNTS}
+    # Units, not rows: an instalment plan is one unit however many payments it has.
+    planted.update({
+        "at_limit_approvals": len(at_limit), "within_tolerance_variance": len(variance),
+        "instalments": len(instal), "repeat_orders": len(repeat),
+        "month_end_weekend_postings": len(weekend),
+        "recurring_rent": int((negatives_key["kind"] == "recurring_rent").sum()),
+        "late_evening_logins": neg["late_evening_logins"],
+    })
+    return Dataset(frames, answer_key, negatives_key, planted)
+
+
+def write(data: Dataset, out: Path) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    for name, df in data.frames.items():
+        df.to_csv(out / f"{name}.csv", index=False)
+    data.labels.to_csv(out / "labels.csv", index=False)
+    data.negatives.to_csv(out / "negatives.csv", index=False)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--pos", type=int, default=600)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--hard", action="store_true", help="plant hard negatives")
     parser.add_argument("--out", default="out")
     args = parser.parse_args()
 
-    frames, labels = generate(args.pos, args.seed)
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
-    for name, df in frames.items():
-        df.to_csv(out / f"{name}.csv", index=False)
-    labels.to_csv(out / "labels.csv", index=False)
-    print(f"wrote {sum(len(d) for d in frames.values())} rows and {len(labels)} labels to {out}/")
+    data = build(args.pos, args.seed, negatives=HARD_DEFAULTS if args.hard else None)
+    write(data, Path(args.out))
+    rows = sum(len(d) for d in data.frames.values())
+    print(f"wrote {rows} rows, {len(data.labels)} labels and {len(data.negatives)} negatives to {args.out}/")
 
 
 if __name__ == "__main__":

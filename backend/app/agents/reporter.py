@@ -37,7 +37,8 @@ def write_report(llm, summary: dict, top_findings: list[dict]) -> str:
     if llm is None:
         return fallback
     try:
-        facts = f"Counts: {summary}\nTop findings: {top_findings}"
+        raised = summary["total"] + summary["false_positives"]
+        facts = f"Counts: {summary}\nFindings raised before review: {raised}\nTop findings: {top_findings}"
         text = str(llm.invoke([("system", SYSTEM), ("human", facts)]).content).strip()
         if not text:
             return fallback

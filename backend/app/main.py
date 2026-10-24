@@ -6,7 +6,7 @@ from langgraph.checkpoint.postgres import PostgresSaver
 
 from app.agents.graph import build_graph
 from app.agents.llm import get_llm
-from app.api.routes import admin, datasets, findings, runs
+from app.api.routes import admin, dashboard, datasets, findings, runs
 from app.core.config import get_settings
 from app.core.db import make_pool
 from app.services.store import PgStore
@@ -39,5 +39,5 @@ def health():
     return {"status": "ok"}
 
 
-for module in (datasets, runs, findings, admin):
+for module in (datasets, runs, findings, dashboard, admin):
     app.include_router(module.router)

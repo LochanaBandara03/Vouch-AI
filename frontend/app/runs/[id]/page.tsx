@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import AgentPipeline from "@/components/AgentPipeline";
 import { SeverityBadge, StatusBadge } from "@/components/Badges";
 import Shell, { useMe } from "@/components/Shell";
 import { api, Finding, Run } from "@/lib/api";
@@ -61,23 +62,29 @@ function RunDetail() {
           Could not refresh this run: {refreshError}
         </p>
       )}
-      {run.status === "awaiting_review" && canReview && (
-        <p className="rounded-xl bg-lime p-3 text-sm text-ink">
-          This audit is waiting for review.{" "}
-          <Link href="/review" className="font-medium underline underline-offset-2">Open the review queue</Link>
+      {run.status === "completed" && (
+        <p className="rounded-xl bg-sage-soft p-3 text-sm text-ink">
+          Audit complete.{" "}
+          <Link href="/audits" className="font-medium underline underline-offset-2">View the dashboard</Link>
         </p>
       )}
       {run.error && <p className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900">{run.error}</p>}
-      {run.plan && <p className="text-sm text-muted">Plan: {run.plan.reason}</p>}
 
-      <section>
-        <h2 className="mb-2 font-semibold">Agent steps</h2>
-        <ol className="space-y-1 rounded-[2rem] border border-ink/15 bg-paper p-5 text-sm">
+      <AgentPipeline run={run} findings={findings} canReview={canReview} />
+
+      <details className="rounded-[2rem] border border-ink/15 bg-paper p-5 text-sm">
+        <summary className="cursor-pointer font-medium">Full trace ({run.steps?.length ?? 0} steps)</summary>
+        <ol className="mt-3 space-y-1">
           {run.steps?.map((s) => (
-            <li key={s.id}><span className="font-medium">{s.agent}</span> · {s.action}</li>
+            <li key={s.id} className="flex flex-wrap gap-x-3">
+              <span className="w-20 shrink-0 tabular-nums text-muted">{new Date(s.created_at).toLocaleTimeString()}</span>
+              <span className="font-medium">{s.agent}</span>
+              <span>{s.action}</span>
+              {s.detail != null && <span className="min-w-0 break-all text-muted">{JSON.stringify(s.detail)}</span>}
+            </li>
           ))}
         </ol>
-      </section>
+      </details>
 
       {run.report && (
         <section>
