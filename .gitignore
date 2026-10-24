@@ -27,6 +27,7 @@ next-env.d.ts
 # Generated data (labels.csv is the private answer key)
 out/
 data_gen/out/
+data_gen/out_*/
 
 # OS and editor
 .DS_Store

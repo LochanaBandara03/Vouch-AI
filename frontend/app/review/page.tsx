@@ -2,20 +2,37 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { SeverityBadge } from "@/components/Badges";
-import SampleReview from "@/components/SampleReview";
+import { Kpi, KpiGrid } from "@/components/KpiGrid";
 import Shell from "@/components/Shell";
-import { api, Finding } from "@/lib/api";
+import { api, Finding, ReviewSummary } from "@/lib/api";
 
-// Set to false to show the live review queue instead of the placeholder dashboard.
-const SHOW_SAMPLE_DASHBOARD = true;
+function kpis(s: ReviewSummary): Kpi[] {
+  const reviewed = s.confirmed_week + s.rejected_week;
+  const rejectedPct = reviewed ? Math.round((s.rejected_week / reviewed) * 100) : 0;
+  const days = s.oldest_pending_days;
+  return [
+    {
+      id: "pending_high", label: "Pending high-risk findings", value: String(s.pending_high),
+      hint: s.pending_high ? `oldest waiting ${days} day${days === 1 ? "" : "s"}` : "nothing waiting",
+    },
+    { id: "confirmed_week", label: "Confirmed this week", value: String(s.confirmed_week), hint: `of ${reviewed} reviewed` },
+    { id: "rejected_week", label: "Rejected this week", value: String(s.rejected_week), hint: `${rejectedPct}% of reviewed` },
+    { id: "runs_awaiting", label: "Audits paused", value: String(s.runs_awaiting), hint: "until their findings are decided" },
+  ];
+}
 
 function Queue() {
   const [items, setItems] = useState<Finding[] | null>(null);
+  const [summary, setSummary] = useState<ReviewSummary | null>(null);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const load = useCallback(async () => setItems(await api.reviewQueue()), []);
+  const load = useCallback(async () => {
+    const [queue, s] = await Promise.all([api.reviewQueue(), api.reviewSummary()]);
+    setItems(queue);
+    setSummary(s);
+  }, []);
   useEffect(() => { load().catch((e) => setError(e.message)); }, [load]);
 
   async function decide(id: string, decision: "approved" | "rejected") {
@@ -28,35 +45,65 @@ function Queue() {
     } catch (e) { setError((e as Error).message); }
   }
 
+  async function decideAll(decision: "approved" | "rejected") {
+    const verb = decision === "approved" ? "confirm" : "reject";
+    if (!window.confirm(`${verb[0].toUpperCase()}${verb.slice(1)} all ${items?.length ?? 0} pending findings?`)) return;
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.reviewAll(decision);
+      setNotice(`${res.reviewed} finding${res.reviewed === 1 ? "" : "s"} ${decision === "approved" ? "confirmed" : "rejected"}.${res.runs_resumed ? " The audit resumed and the report is being written." : ""}`);
+      await load();
+    } catch (e) { setError((e as Error).message); }
+  }
+
+  const none = !items?.length;
+
   return (
-    <div className="space-y-4">
-      <h1 className="text-lg font-semibold">Review queue</h1>
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-4xl">Review queue</h1>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={() => decideAll("approved")} disabled={none}
+            className="rounded-full bg-ink px-5 py-2 text-sm text-mist hover:bg-ink/85 disabled:opacity-40">Confirm all</button>
+          <button type="button" onClick={() => decideAll("rejected")} disabled={none}
+            className="rounded-full border border-ink/25 px-5 py-2 text-sm text-ink hover:bg-sage-soft disabled:opacity-40">Reject all</button>
+        </div>
+      </div>
       {error && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900">{error}</p>}
       {notice && <p role="status" className="rounded-xl bg-sage-soft p-3 text-sm text-ink">{notice}</p>}
-      {items === null && !error && <p className="text-sm text-muted">Loading…</p>}
-      {items?.length === 0 && <p className="text-sm text-muted">Nothing waiting for review.</p>}
-      {items?.map((f) => (
-        <div key={f.id} className="space-y-2 rounded-[2rem] border border-ink/15 bg-paper p-5 text-sm">
-          <div className="flex flex-wrap items-center gap-3">
-            <SeverityBadge severity={f.severity} />
-            <span className="font-medium">{f.rule_id}</span>
-            <span className="text-muted">{f.record_id}</span>
+
+      {summary && <KpiGrid items={kpis(summary)} label="Review summary" />}
+
+      <section aria-labelledby="pending" className="space-y-4">
+        <h2 id="pending" className="text-2xl">Waiting for review</h2>
+        {items === null && !error && <p className="text-sm text-muted">Loading…</p>}
+        {items?.length === 0 && <p className="text-sm text-muted">Nothing waiting for review.</p>}
+        {items?.map((f) => (
+          <div key={f.id} className="space-y-2 rounded-[2rem] border border-ink/15 bg-paper p-5 text-sm">
+            <div className="flex flex-wrap items-center gap-3">
+              <SeverityBadge severity={f.severity} />
+              <span className="font-medium">{f.rule_id}</span>
+              <span className="text-muted">{f.record_id}</span>
+            </div>
+            <p>{f.explanation}</p>
+            <pre className="overflow-x-auto rounded-xl bg-mist p-2 text-xs">{JSON.stringify(f.evidence, null, 2)}</pre>
+            <div className="flex flex-wrap gap-2">
+              <input placeholder="Note (optional)" aria-label={`Review note for ${f.rule_id} ${f.record_id}`} value={notes[f.id] ?? ""}
+                onChange={(e) => setNotes({ ...notes, [f.id]: e.target.value })}
+                className="min-w-0 flex-1 rounded-full border border-ink/25 bg-mist px-4 py-1.5" />
+              <button type="button" onClick={() => decide(f.id, "approved")}
+                className="rounded-full bg-ink px-5 py-1.5 text-mist hover:bg-ink/85">Confirm</button>
+              <button type="button" onClick={() => decide(f.id, "rejected")}
+                className="rounded-full border border-ink/25 px-5 py-1.5 text-ink hover:bg-sage-soft">Reject</button>
+            </div>
           </div>
-          <p>{f.explanation}</p>
-          <pre className="overflow-x-auto rounded-xl bg-mist p-2 text-xs">{JSON.stringify(f.evidence, null, 2)}</pre>
-          <div className="flex flex-wrap gap-2">
-            <input placeholder="Note (optional)" aria-label={`Review note for ${f.rule_id} ${f.record_id}`} value={notes[f.id] ?? ""}
-              onChange={(e) => setNotes({ ...notes, [f.id]: e.target.value })}
-              className="min-w-0 flex-1 rounded-full border border-ink/25 bg-mist px-4 py-1.5" />
-            <button onClick={() => decide(f.id, "approved")} className="rounded-full bg-ink px-5 py-1.5 text-mist hover:bg-ink/85">Confirm</button>
-            <button onClick={() => decide(f.id, "rejected")} className="rounded-full border border-ink/25 px-5 py-1.5 text-ink hover:bg-sage-soft">Reject</button>
-          </div>
-        </div>
-      ))}
+        ))}
+      </section>
     </div>
   );
 }
 
 export default function Page() {
-  return <Shell>{SHOW_SAMPLE_DASHBOARD ? <SampleReview /> : <Queue />}</Shell>;
+  return <Shell><Queue /></Shell>;
 }

@@ -32,6 +32,10 @@ export type AuditsSummary = {
   awaiting_review: number; value_flagged: number;
   by_rule: { rule_id: string; severity: "high" | "medium" | "low"; count: number }[];
 };
+export type ReviewSummary = {
+  pending_high: number; oldest_pending_days: number; confirmed_week: number;
+  rejected_week: number; runs_awaiting: number;
+};
 export type User = {
   id: string; email: string | null; role: Role; status: UserStatus;
   requested_role: RequestedRole | null; created_at: string;
@@ -73,10 +77,13 @@ export const api = {
   startRun: (dataset_id: string, scope: string | null) =>
     request<{ id: string }>("/runs", json("POST", { dataset_id, scope })),
   auditsSummary: () => request<AuditsSummary>("/dashboard/audits"),
+  reviewSummary: () => request<ReviewSummary>("/dashboard/review-summary"),
   findings: (runId: string) => request<Finding[]>(`/runs/${runId}/findings`),
   reviewQueue: () => request<Finding[]>("/findings/review-queue"),
   review: (id: string, decision: "approved" | "rejected", note: string) =>
     request<{ run_resumed: boolean }>(`/findings/${id}/review`, json("POST", { decision, note })),
+  reviewAll: (decision: "approved" | "rejected") =>
+    request<{ reviewed: number; runs_resumed: number }>("/findings/review-all", json("POST", { decision, note: null })),
   users: () => request<User[]>("/admin/users"),
   approve: (id: string) => request<User>(`/admin/users/${id}/approve`, { method: "POST" }),
   setRole: (id: string, role: Role) => request<User>(`/admin/users/${id}`, json("PATCH", { role })),

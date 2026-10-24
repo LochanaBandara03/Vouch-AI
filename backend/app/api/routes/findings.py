@@ -42,3 +42,22 @@ def review(finding_id: UUID, body: Review, background: BackgroundTasks, request:
     if resumed:
         background.add_task(svc.run_graph, request.app.state.graph, pool, row["run_id"], svc.resume_payload())
     return {"id": finding_id, "status": body.decision, "run_resumed": resumed}
+
+
+@router.post("/review-all")
+def review_all(body: Review, background: BackgroundTasks, request: Request,
+               user: CurrentUser = Depends(require_role("admin", "reviewer")),
+               pool: ConnectionPool = Depends(get_pool)):
+    with pool.connection() as conn:
+        rows = conn.execute(
+            "update findings set status = %s, reviewed_by = %s, reviewed_at = now(), review_note = %s "
+            "where org_id = %s and status = 'pending_review' returning run_id",
+            (body.decision, user.id, body.note, user.org_id)).fetchall()
+
+    run_ids = {row["run_id"] for row in rows}
+    resumed = 0
+    for run_id in run_ids:
+        if svc.claim_resume(pool, run_id, user.org_id):
+            resumed += 1
+            background.add_task(svc.run_graph, request.app.state.graph, pool, run_id, svc.resume_payload())
+    return {"reviewed": len(rows), "runs_resumed": resumed}
