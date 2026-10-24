@@ -20,7 +20,7 @@ async def lifespan(app: FastAPI):
     checkpointer = PostgresSaver(pool)
     checkpointer.setup()
     app.state.pool = pool
-    app.state.graph = build_graph(PgStore(pool), checkpointer, get_llm(settings.llm_model))
+    app.state.graph = build_graph(PgStore(pool), checkpointer, get_llm(settings.llm_model, settings.groq_api_key))
     yield
     pool.close()
 

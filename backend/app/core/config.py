@@ -8,7 +8,8 @@ class Settings(BaseSettings):
     supabase_url: str
     supabase_publishable_key: str | None = None  # sent as the apikey header when fetching JWKS
     supabase_jwt_secret: str | None = None  # only for legacy HS256 projects
-    llm_model: str | None = None  # LangChain init_chat_model string, e.g. "anthropic:<model>"
+    llm_model: str | None = None  # LangChain init_chat_model string, e.g. "groq:llama-3.3-70b-versatile"
+    groq_api_key: str | None = None
     cors_origins: list[str] = ["http://localhost:3000"]
 
 

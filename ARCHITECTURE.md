@@ -83,6 +83,8 @@ backend/app/
   rules/financial.py         rule catalogue (RULES) and run_rules()
   agents/state.py            AuditState, the graph's shared state
   agents/graph.py            build_graph(): nodes, edges, interrupt
+  agents/planner.py          planner agent: plan_audit(), structured output, fallback to every rule
+  agents/reporter.py         reporter agent: write_report(), rejects numbers not in the facts
   agents/explain.py          plain-English explanation per finding
   agents/llm.py              optional chat model loader
   services/store.py          Store protocol and PgStore (all agent DB access)
@@ -418,7 +420,8 @@ database. `build_graph(store, checkpointer, llm)` accepts any implementation.
 | `DATABASE_URL` | yes | Direct connection or session pooler on port 5432. The transaction pooler (6543) breaks the checkpointer. |
 | `SUPABASE_URL` | yes | Used to find the JWKS endpoint |
 | `SUPABASE_JWT_SECRET` | no | Only for legacy HS256 projects |
-| `LLM_MODEL` | no | LangChain `init_chat_model` string, for example `anthropic:<model>`. Install the matching provider package. |
+| `LLM_MODEL` | no | LangChain `init_chat_model` string, for example `groq:openai/gpt-oss-120b`. Unset means no LLM. |
+| `GROQ_API_KEY` | with a `groq:` model | Without it the app logs a warning and runs with the deterministic fallbacks. |
 | `CORS_ORIGINS` | no | Defaults to `["http://localhost:3000"]` |
 
 **Frontend environment (`frontend/.env.local`):** `NEXT_PUBLIC_SUPABASE_URL`,

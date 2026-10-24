@@ -1,42 +1,22 @@
 """The audit workflow: planner -> detector -> (request_review -> review_gate) -> reporter."""
 from __future__ import annotations
 
-import logging
-
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
-from pydantic import BaseModel
 
 from app.agents.explain import explain
+from app.agents.planner import plan_audit
+from app.agents.reporter import write_report
 from app.agents.state import AuditState
-from app.rules.financial import RULES, run_rules
+from app.rules.financial import run_rules
 from app.services.store import Store
-
-log = logging.getLogger(__name__)
-
-
-class Plan(BaseModel):
-    checks: list[str]
-    reason: str
 
 
 def build_graph(store: Store, checkpointer, llm=None):
     def planner(state: AuditState):
         run_id, org_id = state["run_id"], state["org_id"]
         store.set_status(run_id, "planning", "planner")
-        checks, reason = list(RULES), "Running every rule."
-        if llm is not None and state.get("scope"):
-            try:
-                catalogue = "\n".join(f"- {r.id}: {r.description}" for r in RULES.values())
-                plan = llm.with_structured_output(Plan).invoke(
-                    f"You plan a financial audit. Auditor's scope: {state['scope']!r}.\n"
-                    f"Choose the relevant checks from this catalogue, by id:\n{catalogue}\n"
-                    "Give a one-sentence reason.")
-                chosen = [c for c in plan.checks if c in RULES]
-                if chosen:
-                    checks, reason = chosen, plan.reason
-            except Exception:
-                log.exception("Planner LLM failed; running every rule")
+        checks, reason = plan_audit(llm, state.get("scope"))
         store.save_plan(run_id, {"checks": checks, "reason": reason})
         store.add_step(run_id, org_id, "planner", "plan", {"checks": checks, "reason": reason})
         return {"checks": checks, "plan_reason": reason}
@@ -74,15 +54,7 @@ def build_graph(store: Store, checkpointer, llm=None):
         run_id, org_id = state["run_id"], state["org_id"]
         store.set_status(run_id, "reporting", "reporter")
         summary = store.summary(run_id)
-        report = _template_report(summary)
-        if llm is not None:
-            try:
-                top = store.top_findings(run_id)
-                report = str(llm.invoke(
-                    "Write a short executive summary of this financial audit for a finance director.\n"
-                    f"Counts: {summary}\nTop findings: {top}\nUse only these facts.").content)
-            except Exception:
-                log.exception("Reporter LLM failed; using template report")
+        report = write_report(llm, summary, store.top_findings(run_id) if llm is not None else [])
         store.add_step(run_id, org_id, "reporter", "report", summary)
         store.complete(run_id, summary, report)
         return {"summary": summary}
@@ -100,13 +72,3 @@ def build_graph(store: Store, checkpointer, llm=None):
     g.add_edge("review_gate", "reporter")
     g.add_edge("reporter", END)
     return g.compile(checkpointer=checkpointer)
-
-
-def _template_report(summary: dict) -> str:
-    lines = [
-        f"Audit complete: {summary['total']} findings confirmed "
-        f"({summary['false_positives']} rejected as false positives).",
-        "By severity: " + (", ".join(f"{k} {v}" for k, v in summary["by_severity"].items()) or "none"),
-        "By rule: " + (", ".join(f"{k} {v}" for k, v in summary["by_rule"].items()) or "none"),
-    ]
-    return "\n".join(lines)
