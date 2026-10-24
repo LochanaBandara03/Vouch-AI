@@ -7,14 +7,17 @@ import type { Finding, Run } from "@/lib/api";
 type State = "waiting" | "active" | "done" | "paused" | "failed" | "skipped";
 type Detail = Record<string, unknown>;
 
-const AGENTS = ["planner", "detector", "review_gate", "reporter"] as const;
+const AGENTS = ["planner", "detector", "compliance", "review_gate", "reporter"] as const;
 type Agent = (typeof AGENTS)[number];
 
 const TITLES: Record<Agent, string> = {
-  planner: "Planner", detector: "Detector", review_gate: "Human review", reporter: "Reporter",
+  planner: "Planner", detector: "Detector", compliance: "Compliance", review_gate: "Human review", reporter: "Reporter",
 };
+const POS = Object.fromEntries(AGENTS.map((a, i) => [a, i])) as Record<Agent, number>;
 const STAGE: Record<string, number> = {
-  queued: 0, planning: 0, detecting: 1, awaiting_review: 2, resuming: 2, reporting: 3, completed: 4,
+  queued: POS.planner, planning: POS.planner, detecting: POS.detector,
+  awaiting_review: POS.review_gate, resuming: POS.review_gate, reporting: POS.reporter,
+  completed: AGENTS.length,
 };
 
 // Mirrors the rule catalogue in backend/app/rules/financial.py. Unknown rules fall back to their id.
@@ -31,7 +34,7 @@ const RULES: Record<string, { label: string; does: string }> = {
 const asDetail = (d: unknown): Detail => (d && typeof d === "object" ? (d as Detail) : {});
 const num = (v: unknown) => (typeof v === "number" ? v : 0);
 
-function stateOf(agent: Agent, run: Run, hadReview: boolean): State {
+function stateOf(agent: Agent, run: Run, hadReview: boolean, cited: boolean, detected: boolean): State {
   const idx = AGENTS.indexOf(agent);
   if (run.status === "failed") {
     const at = Math.max(AGENTS.indexOf((run.current_step ?? "planner") as Agent), 0);
@@ -39,11 +42,17 @@ function stateOf(agent: Agent, run: Run, hadReview: boolean): State {
     return idx < at ? "done" : idx === at ? "failed" : "waiting";
   }
   const cur = STAGE[run.status] ?? 0;
+  if (agent === "compliance") {
+    if (cited) return "done";
+    if (run.status === "detecting") return detected ? "active" : "waiting";
+    if (cur > POS.compliance) return "skipped";
+    return "waiting";
+  }
   if (agent === "review_gate") {
     if (run.status === "awaiting_review") return "paused";
     if (run.status === "resuming") return "active";
-    if (!hadReview) return cur >= 3 ? "skipped" : "waiting";
-    return cur > 2 ? "done" : "waiting";
+    if (!hadReview) return cur > POS.review_gate ? "skipped" : "waiting";
+    return cur > POS.review_gate ? "done" : "waiting";
   }
   return idx < cur ? "done" : idx === cur ? "active" : "waiting";
 }
@@ -139,7 +148,11 @@ export default function AgentPipeline({ run, findings, canReview }: { run: Run; 
   const steps = run.steps ?? [];
   const hadReview = steps.some((s) => s.agent === "review_gate" && s.action === "Paused")
     || run.status === "awaiting_review" || run.status === "resuming";
-  const states = Object.fromEntries(AGENTS.map((a) => [a, stateOf(a, run, hadReview)])) as Record<Agent, State>;
+  const cite = steps.find((s) => s.agent === "compliance" && s.action === "cite");
+  const detected = steps.some((s) => s.agent === "detector" && s.action === "detect");
+  const states = Object.fromEntries(
+    AGENTS.map((a) => [a, stateOf(a, run, hadReview, Boolean(cite), detected)]),
+  ) as Record<Agent, State>;
   const activeAgent = AGENTS.find((a) => states[a] === "active");
   const now = useNow(Boolean(activeAgent));
 
@@ -165,7 +178,21 @@ export default function AgentPipeline({ run, findings, canReview }: { run: Run; 
   const approved = findings.filter((f) => f.status === "approved").length;
   const rejected = findings.filter((f) => f.status === "rejected").length;
 
+  const citeDetail = asDetail(cite?.detail);
   const body: Record<Agent, { headline: string; text: React.ReactNode; extra?: React.ReactNode }> = {
+    compliance: states.compliance === "done"
+      ? {
+          headline: `${num(citeDetail.cited)} of ${num(citeDetail.findings)} findings cite a policy clause`,
+          text: "Each citation is saved on its finding, so reviewers can see which policy clause it breaks.",
+        }
+      : states.compliance === "active"
+        ? {
+            headline: "Matching findings to policy clauses",
+            text: "Each finding is compared with the clauses for its rule. Clauses are ranked by a local embedding model; without the index, the rule's first clauses are cited.",
+          }
+        : states.compliance === "skipped"
+          ? { headline: "Not run", text: "This audit ran before the compliance step existed." }
+          : { headline: "Waiting", text: "Runs after the detector has produced its findings." },
     planner: states.planner === "done" || (run.plan && states.planner !== "active")
       ? {
           headline: `Chose ${checks.length} check${checks.length === 1 ? "" : "s"} to run`,

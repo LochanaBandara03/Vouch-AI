@@ -41,22 +41,27 @@ NEGATIVE_CAPS = {"recurring_rent": 12, "late_evening_logins": 200}
 ID_PATTERN = re.compile(r"\b(?:PAY|INV|PO|JE|LOG)\d")
 
 SYSTEM = f"""You configure a synthetic data generator for a financial audit system.
-Turn the user's request into a spec. Leave anything the request does not mention unset.
+Turn the user's request into a spec and nothing else.
 
-Anomalies (real problems the audit rules must find). Defaults: {DEFAULT_COUNTS}.
-Set a count only to change it; 0 removes that anomaly.
+Rules:
+- Set a field only when the request mentions it. Unmentioned fields keep their defaults.
+- Use only the names listed below. If the request asks for something not listed, leave it out and say so in the reason.
+- reason: one sentence stating how you read the request.
 
-Hard negatives (legitimate records that look suspicious, to test false positives). None by default.
-Defaults when the user wants a realistic or hard dataset: {HARD_DEFAULTS}.
-- month_end_weekend_postings: Finance posts at month-end close; the off-hours rule flags them.
-- repeat_orders: genuine repeat purchases; the duplicate rule flags them.
-- within_tolerance_variance: invoice 3-4.5% over the PO, inside the 5% tolerance.
-- instalments: one invoice paid in 2-3 parts.
-- at_limit_approvals: amount exactly equals the approver's limit.
-- recurring_rent: identical monthly payments (at most 12).
-- late_evening_logins: noise in audit_logs.
+Anomalies: real problems the audit rules must find. Defaults: {DEFAULT_COUNTS}.
+Set a count only to change it. A count of 0 removes that anomaly.
 
-pos is the number of purchase orders (100 to 5000, default 600). Use only the names above."""
+Hard negatives: legitimate records that look suspicious, to test false positives. None by default.
+When the user asks for realistic or hard data, use these defaults: {HARD_DEFAULTS}. Adjust them if the user names numbers.
+- month_end_weekend_postings: month-end close postings that the off-hours rule flags.
+- repeat_orders: genuine repeat purchases that the duplicate rule flags.
+- within_tolerance_variance: invoices 3 to 4.5% over the PO, inside the 5% tolerance.
+- instalments: one invoice paid in 2 or 3 parts.
+- at_limit_approvals: an amount exactly equal to the approver's limit.
+- recurring_rent: identical monthly payments, at most 12.
+- late_evening_logins: noise in the audit logs.
+
+pos: number of purchase orders, 100 to 5000, default 600."""
 
 
 class Item(BaseModel):

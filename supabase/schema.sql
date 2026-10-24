@@ -190,7 +190,8 @@ create table findings (
                   check (status in ('open', 'pending_review', 'approved', 'rejected')),
   reviewed_by     uuid references profiles (id),
   reviewed_at     timestamptz,
-  review_note     text
+  review_note     text,
+  policy_refs     jsonb not null default '[]'
 );
 create index findings_run_idx on findings (run_id);
 create index findings_pending_idx on findings (org_id) where status = 'pending_review';
@@ -207,14 +208,6 @@ create table agent_steps (
 );
 create index agent_steps_run_idx on agent_steps (run_id, id);
 
--- Final phase: policy documents for the compliance agent.
-create table policy_chunks (
-  id        uuid primary key default gen_random_uuid(),
-  org_id    uuid not null references organizations (id),
-  source    text not null,
-  content   text not null,
-  embedding vector(1536)
-);
 
 -- Row Level Security -------------------------------------------------------
 -- The backend connects as the database owner and scopes every query itself.

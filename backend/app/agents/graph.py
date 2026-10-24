@@ -1,9 +1,10 @@
-"""The audit workflow: planner -> detector -> (request_review -> review_gate) -> reporter."""
+"""The audit workflow: planner -> detector -> compliance -> (request_review -> review_gate) -> reporter."""
 from __future__ import annotations
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
+from app.agents.compliance import citations_for, load_policy
 from app.agents.explain import explain
 from app.agents.planner import plan_audit
 from app.agents.reporter import write_report
@@ -12,7 +13,7 @@ from app.rules.financial import run_rules
 from app.services.store import Store
 
 
-def build_graph(store: Store, checkpointer, llm=None):
+def build_graph(store: Store, checkpointer, llm=None, embedder=None, index=None):
     def planner(state: AuditState):
         run_id, org_id = state["run_id"], state["org_id"]
         store.set_status(run_id, "planning", "planner")
@@ -39,7 +40,17 @@ def build_graph(store: Store, checkpointer, llm=None):
                        {"findings": len(findings), "review_required": review})
         return {"findings_count": len(findings), "review_required": review}
 
-    def route_after_detect(state: AuditState):
+    def compliance(state: AuditState):
+        run_id, org_id = state["run_id"], state["org_id"]
+        policy = load_policy()
+        findings = store.findings_for_run(run_id)
+        refs = {f["id"]: citations_for(f, index, org_id, embedder, policy) for f in findings}
+        store.save_policy_refs(run_id, refs)
+        store.add_step(run_id, org_id, "compliance", "cite",
+                       {"findings": len(refs), "cited": sum(bool(v) for v in refs.values())})
+        return {}
+
+    def route_after_compliance(state: AuditState):
         return "request_review" if state["review_required"] > 0 else "reporter"
 
     def request_review(state: AuditState):
@@ -68,12 +79,14 @@ def build_graph(store: Store, checkpointer, llm=None):
     g = StateGraph(AuditState)
     g.add_node("planner", planner)
     g.add_node("detector", detector)
+    g.add_node("compliance", compliance)
     g.add_node("request_review", request_review)
     g.add_node("review_gate", review_gate)
     g.add_node("reporter", reporter)
     g.add_edge(START, "planner")
     g.add_edge("planner", "detector")
-    g.add_conditional_edges("detector", route_after_detect, ["request_review", "reporter"])
+    g.add_edge("detector", "compliance")
+    g.add_conditional_edges("compliance", route_after_compliance, ["request_review", "reporter"])
     g.add_edge("request_review", "review_gate")
     g.add_edge("review_gate", "reporter")
     g.add_edge("reporter", END)

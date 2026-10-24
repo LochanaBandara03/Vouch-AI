@@ -26,6 +26,7 @@ export type Finding = {
   record_type: string; record_id: string; evidence: Record<string, unknown>;
   explanation: string | null; confidence: number; requires_review: boolean;
   status: "open" | "pending_review" | "approved" | "rejected"; review_note: string | null;
+  policy_refs: { clause: string; title: string; score: number | null }[];
 };
 export type AuditsSummary = {
   runs_this_month: number; runs_last_month: number; open_findings: number; datasets: number;

@@ -9,7 +9,8 @@ SUMMARY = {"records": 1200, "flagged": 14, "confirmed": 5, "rejected": 2, "open"
            "value_flagged": 120000.0, "value_confirmed": 50000.0,
            "by_severity": {"high": 5, "medium": 7, "low": 2},
            "by_rule": {"duplicate_payment": {"flagged": 5, "confirmed": 3, "rejected": 2}}}
-TOP = [{"rule_id": "duplicate_payment", "severity": "high", "record_id": "PAY-1", "explanation": "x"}]
+TOP = [{"rule_id": "duplicate_payment", "severity": "high", "record_id": "PAY-1", "status": "approved",
+        "explanation": "x"}]
 
 
 class FakeLLM:

@@ -35,7 +35,7 @@ class FakeStore:
         pass
 
     def save_findings(self, run_id, org_id, findings):
-        self.findings = [{**f, "status": status_for(f)} for f in findings]
+        self.findings = [{**f, "id": f"f{i}", "status": status_for(f)} for i, f in enumerate(findings)]
 
     def summary(self, run_id):
         return summarize(self.findings)
@@ -48,6 +48,12 @@ class FakeStore:
 
     def fail(self, run_id, error):
         self.status = "failed"
+
+    def findings_for_run(self, run_id):
+        return [{"id": f["id"], "rule_id": f["rule_id"], "explanation": f.get("explanation")} for f in self.findings]
+
+    def save_policy_refs(self, run_id, refs):
+        self.policy_refs = refs
 
 
 @pytest.fixture
@@ -107,3 +113,12 @@ def test_skips_review_when_nothing_high_risk(setup):
     assert quiet_graph.get_state(config).next == ()
     assert quiet.status == "completed"
     assert ("review_gate", "Paused") not in quiet.steps
+
+
+def test_compliance_cites_every_finding_before_review(setup):
+    store, graph, state, config, _ = setup
+    graph.invoke(state, config)
+
+    assert store.steps.index(("compliance", "cite")) < store.steps.index(("review_gate", "Paused"))
+    assert set(store.policy_refs) == {f["id"] for f in store.findings}
+    assert all(store.policy_refs[f["id"]] for f in store.findings)

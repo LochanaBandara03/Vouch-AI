@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     supabase_jwt_secret: str | None = None  # only for legacy HS256 projects
     llm_model: str | None = None  # LangChain init_chat_model string, e.g. "groq:llama-3.3-70b-versatile"
     groq_api_key: str | None = None
+    chroma_path: str = "data/chroma"  # policy index on local disk, relative to the backend folder
     cors_origins: list[str] = ["http://localhost:3000"]
 
 
