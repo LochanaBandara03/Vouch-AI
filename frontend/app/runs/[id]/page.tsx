@@ -5,10 +5,15 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import AgentPipeline from "@/components/AgentPipeline";
 import { SeverityBadge, StatusBadge } from "@/components/Badges";
+import PolicyRefs from "@/components/PolicyRefs";
 import ReportText from "@/components/ReportText";
 import Shell, { useMe } from "@/components/Shell";
 import { api, Finding, Run } from "@/lib/api";
 import { supabase } from "@/lib/supabase";
+
+// Statuses where the agents are working. Realtime can miss an update, so the page polls these.
+const RUNNING = ["queued", "planning", "detecting", "resuming", "reporting"];
+const POLL_MS = 3000;
 
 function RunDetail() {
   const { id } = useParams<{ id: string }>();
@@ -35,6 +40,13 @@ function RunDetail() {
       .subscribe();
     return () => { supabase.removeChannel(channel); };
   }, [id, load]);
+
+  const status = run?.status;
+  useEffect(() => {
+    if (!status || !RUNNING.includes(status)) return;
+    const timer = setInterval(() => { load().catch(() => {}); }, POLL_MS);
+    return () => clearInterval(timer);
+  }, [status, load]);
 
   const backLink = (
     <Link href="/audits" className="text-sm text-muted underline underline-offset-2 hover:text-ink">
@@ -108,6 +120,7 @@ function RunDetail() {
                 <span className="ml-auto"><StatusBadge status={f.status} /></span>
               </summary>
               <p className="mt-2">{f.explanation}</p>
+              <div className="mt-2"><PolicyRefs refs={f.policy_refs} /></div>
               {f.review_note && <p className="mt-1 text-muted">Reviewer: {f.review_note}</p>}
               <pre className="mt-2 overflow-x-auto rounded-xl bg-mist p-2 text-xs">{JSON.stringify(f.evidence, null, 2)}</pre>
             </details>

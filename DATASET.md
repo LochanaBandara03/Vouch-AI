@@ -76,24 +76,21 @@ about.
 
 ## Policy documents
 
-`policies/company_policies.md` is a numbered policy document that every rule
-maps to. It is the input for the final-phase RAG step (embed into
-`policy_chunks`, then cite the clause each finding breaks).
+`policies/company_policies.md` is the procure-to-pay control policy the compliance
+agent cites. Each clause names the rule it tests. Its embeddings
+(`BAAI/bge-small-en-v1.5`, 384 dimensions) live in a local Chroma index at
+`backend/data/chroma`, not in Postgres.
+Ingest with `cd backend && uv run python -m app.agents.compliance`.
 
 | Rule | Policy clause |
 |---|---|
-| approval_limit_breach | 2.1, 2.2, 2.3 |
-| split_payment | 2.3, 2.4 |
-| segregation_of_duties | 3.1 |
-| invoice_po_mismatch | 4.1, 4.2 |
-| duplicate_payment | 4.3, 4.4 |
-| round_amount | 4.5 |
-| ghost_vendor | 5.1 |
-| bank_change_before_payment | 5.2, 5.3 |
-| unrecorded_payment | 6.1 |
-| off_hours_posting | 6.2 |
-| approval_after_payment | 7.2 |
-| approval_log_mismatch | 7.3, 2.5 |
+| ghost_vendor | 2.1, 2.2, 2.3, 3.1 |
+| invoice_po_mismatch | 4.1, 4.2, 4.3 |
+| approval_limit_breach | 5.1, 5.2, 5.3 |
+| segregation_of_duties | 5.4, 5.5 |
+| duplicate_payment | 4.4, 6.1, 6.2, 6.3, 6.4 |
+| unrecorded_payment | 7.1, 7.2, 7.4 |
+| off_hours_posting | 8.1, 8.2, 8.3 |
 
 ## Leakage controls
 

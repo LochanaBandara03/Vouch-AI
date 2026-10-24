@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { SeverityBadge } from "@/components/Badges";
 import { Kpi, KpiGrid } from "@/components/KpiGrid";
+import PolicyRefs from "@/components/PolicyRefs";
 import ReviewReport from "@/components/ReviewReport";
 import Shell from "@/components/Shell";
 import { api, Finding, ReviewSummary } from "@/lib/api";
@@ -90,6 +91,7 @@ function Queue() {
               <span className="text-muted">{f.record_id}</span>
             </div>
             <p>{f.explanation}</p>
+            <PolicyRefs refs={f.policy_refs} />
             <pre className="overflow-x-auto rounded-xl bg-mist p-2 text-xs">{JSON.stringify(f.evidence, null, 2)}</pre>
             <div className="flex flex-wrap gap-2">
               <input placeholder="Note (optional)" aria-label={`Review note for ${f.rule_id} ${f.record_id}`} value={notes[f.id] ?? ""}

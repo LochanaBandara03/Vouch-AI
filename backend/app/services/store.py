@@ -57,6 +57,8 @@ class Store(Protocol):
     def top_findings(self, run_id: str, n: int = 5) -> list[dict]: ...
     def complete(self, run_id: str, summary: dict, report: str) -> None: ...
     def fail(self, run_id: str, error: str) -> None: ...
+    def findings_for_run(self, run_id: str) -> list[dict]: ...
+    def save_policy_refs(self, run_id: str, refs: dict[str, list[dict]]) -> None: ...
 
 
 class PgStore:
@@ -118,7 +120,7 @@ class PgStore:
     def top_findings(self, run_id, n=5):
         with self.pool.connection() as conn:
             return conn.execute(
-                "select rule_id, severity, record_id, explanation from findings "
+                "select rule_id, severity, record_id, status, explanation from findings "
                 "where run_id = %s and status <> 'rejected' "
                 "order by case severity when 'high' then 0 when 'medium' then 1 else 2 end, record_id limit %s",
                 (run_id, n)).fetchall()
@@ -134,3 +136,14 @@ class PgStore:
             conn.execute(
                 "update audit_runs set status = 'failed', error = %s, updated_at = now() where id = %s",
                 (error, run_id))
+
+    def findings_for_run(self, run_id):
+        with self.pool.connection() as conn:
+            return conn.execute(
+                "select id, rule_id, explanation from findings where run_id = %s order by id", (run_id,)).fetchall()
+
+    def save_policy_refs(self, run_id, refs):
+        with self.pool.connection() as conn, conn.cursor() as cur:
+            cur.executemany(
+                "update findings set policy_refs = %s where id = %s and run_id = %s",
+                [(Jsonb(cites), finding_id, run_id) for finding_id, cites in refs.items()])

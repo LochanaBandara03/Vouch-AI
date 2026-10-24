@@ -4,11 +4,13 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from langgraph.checkpoint.postgres import PostgresSaver
 
+from app.agents.compliance import Embedder
 from app.agents.graph import build_graph
 from app.agents.llm import get_llm
 from app.api.routes import admin, dashboard, datasets, findings, runs
 from app.core.config import get_settings
 from app.core.db import make_pool
+from app.services.policy_index import PolicyIndex
 from app.services.store import PgStore
 
 
@@ -20,7 +22,8 @@ async def lifespan(app: FastAPI):
     checkpointer = PostgresSaver(pool)
     checkpointer.setup()
     app.state.pool = pool
-    app.state.graph = build_graph(PgStore(pool), checkpointer, get_llm(settings.llm_model, settings.groq_api_key))
+    app.state.graph = build_graph(PgStore(pool), checkpointer, get_llm(settings.llm_model, settings.groq_api_key),
+                                  embedder=Embedder(), index=PolicyIndex(settings.chroma_path))
     yield
     pool.close()
 

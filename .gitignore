@@ -24,6 +24,9 @@ node_modules/
 next-env.d.ts
 *.tsbuildinfo
 
+# Policy vector index (rebuilt by app.agents.compliance)
+backend/data/
+
 # Generated data (labels.csv is the private answer key)
 out/
 data_gen/out/
