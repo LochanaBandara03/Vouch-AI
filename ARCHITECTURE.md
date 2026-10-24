@@ -131,13 +131,21 @@ takes effect on the user's next request.
 
 | Role | Can do |
 |---|---|
-| `admin` | Everything, plus listing users and changing their roles |
+| `admin` | Everything, plus listing users, approving accounts and changing roles |
 | `auditor` | Upload datasets, start audits, view runs and findings |
 | `reviewer` | View runs and findings, review findings, resume runs |
 
 A database trigger creates a profile for each new sign-up. The first user
-becomes `admin` and later users become `auditor`. An admin cannot remove their
-own admin role.
+becomes `admin` with status `active`. Every later user picks `auditor` or
+`reviewer` at sign-up (auth metadata `requested_role`, default `auditor`;
+`admin` is never accepted). Their profile starts with `status = 'pending'`,
+`role` and `requested_role` set to that choice, and waits for an admin to
+approve it. A pending account may only call `GET /me`; every other route
+returns `403 "Your account is waiting for admin approval"`. The gate lives in
+one place, `get_current_user` in `core/security.py`; `/me` uses `get_any_user`
+instead. An admin cannot remove their own admin role.
+
+Migration for existing projects: `supabase/migrations/002_role_requests.sql`.
 
 ### 5.3 Organisation scoping and RLS
 
@@ -326,7 +334,7 @@ All endpoints except `/health` require `Authorization: Bearer <JWT>`.
 | Method | Path | Roles | Purpose |
 |---|---|---|---|
 | GET | `/health` | public | Liveness check |
-| GET | `/me` | any | Current user, role, organisation |
+| GET | `/me` | any, including pending | Current user: `id, email, role, status, requested_role, org_id`. Every other route returns `403` while `status` is `pending`. |
 | GET | `/datasets` | any | List the organisation's datasets |
 | POST | `/datasets` | admin, auditor | Multipart upload: `name` plus six CSVs named after their tables. Loaded with `COPY` in one transaction. Unknown files such as `labels.csv` are ignored. |
 | POST | `/runs` | admin, auditor | Start an audit `{dataset_id, scope}`. Returns `202` and runs in the background. |
@@ -336,8 +344,9 @@ All endpoints except `/health` require `Authorization: Bearer <JWT>`.
 | POST | `/runs/{id}/resume` | admin, reviewer | Manual resume; `409` if findings are still pending |
 | GET | `/findings/review-queue` | any | All `pending_review` findings in the organisation |
 | POST | `/findings/{id}/review` | admin, reviewer | `{decision: approved or rejected, note}`. Reviewing the last pending finding resumes the run automatically. |
-| GET | `/admin/users` | admin | Users with emails and roles |
-| PATCH | `/admin/users/{id}` | admin | Change a user's role |
+| GET | `/admin/users` | admin | Users: `id, email, role, status, requested_role, created_at` |
+| PATCH | `/admin/users/{id}` | admin | Change a user's role. An admin cannot demote themselves. |
+| POST | `/admin/users/{id}/approve` | admin | Set `status` to `active`, keeping the profile's role (the requested role unless an admin changed it). Returns the user, `404` if not in the organisation, idempotent. |
 
 Interactive docs are served at `/docs` while the backend runs.
 
@@ -345,8 +354,9 @@ Interactive docs are served at `/docs` while the backend runs.
 
 | Route | Roles | Purpose |
 |---|---|---|
+| `/` | public | Landing page: what the system does, how it works, links to sign in |
 | `/login` | public | Sign in or create an account |
-| `/` | any | Upload a dataset, start an audit, list runs |
+| `/audits` | any | Upload a dataset, start an audit, list runs |
 | `/runs/[id]` | any | Live agent steps, plan reason, findings, report |
 | `/review` | admin, reviewer | Confirm or reject high-risk findings with a note |
 | `/admin` | admin | Change user roles |

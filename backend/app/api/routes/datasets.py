@@ -6,15 +6,17 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from app.core.db import get_pool
-from app.core.security import CurrentUser, get_current_user, require_role
+from app.core.security import CurrentUser, get_any_user, get_current_user, require_role
 from app.services.tables import TABLES
 
 router = APIRouter(tags=["datasets"])
 
 
 @router.get("/me")
-def me(user: CurrentUser = Depends(get_current_user)):
-    return {"id": user.id, "email": user.email, "role": user.role, "org_id": user.org_id}
+def me(user: CurrentUser = Depends(get_any_user)):
+    # The only route open to pending accounts, so the UI can show the waiting screen.
+    return {"id": user.id, "email": user.email, "role": user.role, "status": user.status,
+            "requested_role": user.requested_role, "org_id": user.org_id}
 
 
 @router.get("/datasets")

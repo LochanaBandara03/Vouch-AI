@@ -10,8 +10,12 @@ const garamond = EB_Garamond({
 const figtree = Figtree({ subsets: ["latin"], variable: "--font-figtree" });
 
 export const metadata: Metadata = {
-  title: "Vouch AI",
-  description: "Agents find it. Evidence proves it. You decide.",
+  title: {
+    default: "Vouch AI | Agents find it. You decide.",
+    template: "%s | Vouch AI",
+  },
+  description:
+    "Multi-agent financial audit. Rules find anomalies, every finding carries its evidence, and a human confirms high-risk ones before the report is written.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

@@ -1,11 +1,12 @@
 import Link from "next/link";
+import Logo from "@/components/Logo";
 
 const STEPS = [
-  { n: "01", title: "Upload", body: "Drop in purchase orders, invoices, payments and journal entries as CSVs." },
-  { n: "02", title: "Plan", body: "A planner agent picks the checks that fit your audit scope." },
+  { n: "01", title: "Upload", body: "Drop in purchase orders, invoices, payments, journal entries, plus employees and vendors as CSVs." },
+  { n: "02", title: "Plan", body: "A planner agent picks the checks that fit your audit scope. With no scope given, all checks run." },
   { n: "03", title: "Detect", body: "Deterministic rules scan every record and attach the evidence." },
   { n: "04", title: "Review", body: "High-risk findings pause the audit until a human confirms or rejects them." },
-  { n: "05", title: "Report", body: "A reporter writes the summary from confirmed findings only." },
+  { n: "05", title: "Report", body: "A reporter writes the summary from all findings except the ones reviewers rejected." },
 ];
 
 const RULES = [
@@ -55,8 +56,9 @@ function Button({ href, children, tone = "dark" }: { href: string; children: Rea
 function FindingCard() {
   return (
     <div className="mx-auto w-full max-w-xl rounded-[2rem] border border-ink/15 bg-paper p-6 text-left shadow-[0_30px_60px_-30px_rgba(15,42,36,0.35)]">
-      <div className="flex items-center gap-3 text-sm">
+      <div className="flex flex-wrap items-center gap-3 text-sm">
         <span className="rounded-full bg-ink px-3 py-1 text-xs font-medium text-mist">High</span>
+        <span className="text-xs uppercase tracking-wider text-muted">Sample finding</span>
         <span className="font-medium">duplicate_payment</span>
         <span className="ml-auto text-muted">PAY00612</span>
       </div>
@@ -68,7 +70,7 @@ function FindingCard() {
         <div><dt className="text-muted">Amount</dt><dd className="font-medium">4,820.55</dd></div>
         <div><dt className="text-muted">Days apart</dt><dd className="font-medium">3.0</dd></div>
       </dl>
-      <div className="mt-5 flex gap-2">
+      <div className="mt-5 flex flex-wrap items-center gap-2" aria-hidden="true">
         <span className="rounded-full bg-ink px-5 py-2 text-sm font-medium text-mist">Confirm</span>
         <span className="rounded-full border border-ink/25 px-5 py-2 text-sm font-medium">Reject</span>
         <span className="ml-auto self-center text-xs text-muted">Waiting for a reviewer</span>
@@ -85,7 +87,7 @@ export default function Landing() {
       </div>
 
       <nav className="mx-auto flex max-w-6xl items-center gap-8 px-6 py-5">
-        <Link href="/" className="font-serif text-3xl">Vouch AI</Link>
+        <Logo />
         <div className="ml-6 hidden gap-7 text-[0.95rem] md:flex">
           <a href="#how" className="hover:opacity-60">How it works</a>
           <a href="#rules" className="hover:opacity-60">Checks</a>
@@ -187,7 +189,7 @@ export default function Landing() {
           <div className="mt-12 grid gap-8 md:grid-cols-3">
             {[
               ["Pause", "High-severity findings move to a review queue and the audit stops at a checkpoint."],
-              ["Decide", "Reviewers confirm or reject each finding with a note. Rejections count as false positives."],
+              ["Decide", "Reviewers confirm or reject each finding, optionally with a note. Rejections count as false positives."],
               ["Resume", "The moment the last finding is reviewed, the audit continues and writes the report."],
             ].map(([t, body]) => (
               <div key={t}>
@@ -237,7 +239,7 @@ export default function Landing() {
       </section>
 
       <footer className="mx-auto flex max-w-6xl flex-wrap items-center gap-4 px-6 pb-12 text-sm text-muted">
-        <span className="font-serif text-2xl text-ink">Vouch AI</span>
+        <span className="text-ink"><Logo size={26} className="text-2xl" /></span>
         <span>Agents find it. Evidence proves it. You decide.</span>
         <Link href="/login" className="ml-auto hover:text-ink">Sign in</Link>
       </footer>

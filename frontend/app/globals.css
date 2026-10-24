@@ -27,3 +27,12 @@ h3 {
 html {
   scroll-behavior: smooth;
 }
+
+/* Tailwind 4 borders default to currentColor; use the sage token instead. */
+@layer base {
+  *,
+  ::after,
+  ::before {
+    border-color: var(--color-sage);
+  }
+}

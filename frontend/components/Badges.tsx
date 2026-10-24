@@ -1,18 +1,19 @@
 const SEVERITY: Record<string, string> = {
-  high: "bg-red-100 text-red-800",
-  medium: "bg-amber-100 text-amber-800",
-  low: "bg-slate-100 text-slate-700",
+  high: "bg-ink text-mist",
+  medium: "bg-lime text-ink",
+  low: "bg-sage text-ink",
 };
 const STATUS: Record<string, string> = {
-  completed: "bg-green-100 text-green-800",
-  failed: "bg-red-100 text-red-800",
-  awaiting_review: "bg-amber-100 text-amber-800",
-  approved: "bg-green-100 text-green-800",
-  rejected: "bg-slate-200 text-slate-600",
-  pending_review: "bg-amber-100 text-amber-800",
+  completed: "bg-ink text-mist",
+  failed: "bg-red-100 text-red-900",
+  awaiting_review: "bg-lime text-ink",
+  approved: "bg-sage text-ink",
+  rejected: "border border-ink/30 bg-paper text-muted",
+  pending_review: "bg-lime text-ink",
+  pending: "border border-ink/25 bg-paper text-ink",
 };
 
-const pill = "rounded-full px-2 py-0.5 text-xs font-medium";
+const pill = "inline-block rounded-full px-2.5 py-0.5 text-xs font-medium";
 
 export function SeverityBadge({ severity }: { severity: string }) {
   return <span className={`${pill} ${SEVERITY[severity] ?? SEVERITY.low}`}>{severity}</span>;
@@ -20,8 +21,8 @@ export function SeverityBadge({ severity }: { severity: string }) {
 
 export function StatusBadge({ status }: { status: string }) {
   return (
-    <span className={`${pill} ${STATUS[status] ?? "bg-blue-100 text-blue-800"}`}>
-      {status.replace("_", " ")}
+    <span className={`${pill} ${STATUS[status] ?? "bg-sage-soft text-ink"}`}>
+      {status.replace(/_/g, " ")}
     </span>
   );
 }

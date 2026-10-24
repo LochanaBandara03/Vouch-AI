@@ -7,6 +7,7 @@ from psycopg_pool import ConnectionPool
 
 from app.core.db import get_pool
 from app.core.security import CurrentUser, require_role
+from app.services import users as user_service
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -17,10 +18,7 @@ class RoleChange(BaseModel):
 
 @router.get("/users")
 def users(user: CurrentUser = Depends(require_role("admin")), pool: ConnectionPool = Depends(get_pool)):
-    with pool.connection() as conn:
-        return conn.execute(
-            "select id, email, role, created_at from profiles where org_id = %s order by created_at",
-            (user.org_id,)).fetchall()
+    return user_service.list_users(pool, user.org_id)
 
 
 @router.patch("/users/{user_id}")
@@ -28,10 +26,16 @@ def change_role(user_id: UUID, body: RoleChange, user: CurrentUser = Depends(req
                 pool: ConnectionPool = Depends(get_pool)):
     if user_id == user.id and body.role != "admin":
         raise HTTPException(400, "Admins cannot remove their own admin role")
-    with pool.connection() as conn:
-        row = conn.execute(
-            "update profiles set role = %s where id = %s and org_id = %s returning id, email, role",
-            (body.role, user_id, user.org_id)).fetchone()
+    row = user_service.set_role(pool, user.org_id, user_id, body.role)
+    if row is None:
+        raise HTTPException(404, "User not found")
+    return row
+
+
+@router.post("/users/{user_id}/approve")
+def approve(user_id: UUID, user: CurrentUser = Depends(require_role("admin")),
+            pool: ConnectionPool = Depends(get_pool)):
+    row = user_service.approve_user(pool, user.org_id, user_id)
     if row is None:
         raise HTTPException(404, "User not found")
     return row

@@ -3,7 +3,15 @@ import { supabase } from "./supabase";
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 export type Role = "admin" | "auditor" | "reviewer";
-export type Me = { id: string; email: string | null; role: Role; org_id: string };
+export type UserStatus = "pending" | "active";
+export type RequestedRole = "auditor" | "reviewer";
+export type Me = {
+  id: string; email: string | null; role: Role; status: UserStatus;
+  requested_role: RequestedRole | null; org_id: string;
+};
+
+/** Start page after sign-in: reviewers work the queue, everyone else starts at audits. */
+export const homeFor = (role: Role) => (role === "reviewer" ? "/review" : "/audits");
 export type Dataset = { id: string; name: string; row_counts: Record<string, number>; created_at: string };
 export type Step = { id: number; agent: string; action: string; detail: unknown; created_at: string };
 export type Run = {
@@ -18,7 +26,22 @@ export type Finding = {
   explanation: string | null; confidence: number; requires_review: boolean;
   status: "open" | "pending_review" | "approved" | "rejected"; review_note: string | null;
 };
-export type User = { id: string; email: string | null; role: Role; created_at: string };
+export type User = {
+  id: string; email: string | null; role: Role; status: UserStatus;
+  requested_role: RequestedRole | null; created_at: string;
+};
+
+function describeDetail(detail: unknown): string | null {
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((d) => (d && typeof d === "object" && "msg" in d ? String((d as { msg: unknown }).msg) : typeof d === "string" ? d : ""))
+      .filter(Boolean);
+    return parts.length ? parts.join("; ") : null;
+  }
+  if (detail && typeof detail === "object" && "msg" in detail) return String((detail as { msg: unknown }).msg);
+  return null;
+}
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const { data } = await supabase.auth.getSession();
@@ -28,7 +51,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(`${BASE}${path}`, { ...init, headers });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.detail ?? `${res.status} ${res.statusText}`);
+    throw new Error(describeDetail(body.detail) ?? `${res.status} ${res.statusText}`);
   }
   return res.json();
 }
@@ -48,5 +71,6 @@ export const api = {
   review: (id: string, decision: "approved" | "rejected", note: string) =>
     request<{ run_resumed: boolean }>(`/findings/${id}/review`, json("POST", { decision, note })),
   users: () => request<User[]>("/admin/users"),
+  approve: (id: string) => request<User>(`/admin/users/${id}/approve`, { method: "POST" }),
   setRole: (id: string, role: Role) => request<User>(`/admin/users/${id}`, json("PATCH", { role })),
 };

@@ -17,23 +17,35 @@ create table profiles (
   org_id     uuid not null references organizations (id),
   email      text,
   role       app_role not null default 'auditor',
+  status     text not null default 'active' check (status in ('pending', 'active')),
+  requested_role app_role,
   created_at timestamptz not null default now()
 );
 
--- Every sign-up joins one demo organisation. The first user becomes admin.
+-- Every sign-up joins one demo organisation. The first user becomes admin, active.
+-- Everyone else is active at once, with the role they picked in auth metadata
+-- `requested_role` (auditor or reviewer, default auditor). 'admin' from metadata is ignored.
+-- Keep in step with migrations/003_no_approval.sql.
 create function handle_new_user() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare
   org uuid;
   first_user boolean;
+  requested text;
+  chosen app_role;
 begin
   select id into org from organizations order by created_at limit 1;
   if org is null then
     insert into organizations (name) values ('Demo Company') returning id into org;
   end if;
   select not exists (select 1 from profiles) into first_user;
-  insert into profiles (id, org_id, email, role)
-  values (new.id, org, new.email, case when first_user then 'admin' else 'auditor' end::app_role);
+
+  requested := new.raw_user_meta_data ->> 'requested_role';
+  chosen := case when requested = 'reviewer' then 'reviewer' else 'auditor' end::app_role;
+
+  -- The first account is admin. Everyone else gets the role they picked, active at once.
+  insert into profiles (id, org_id, email, role, status)
+  values (new.id, org, new.email, case when first_user then 'admin' else chosen end, 'active');
   return new;
 end $$;
 
