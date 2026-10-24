@@ -7,10 +7,14 @@ import re
 log = logging.getLogger(__name__)
 
 SYSTEM = (
-    "You are the reporting agent of a financial audit system. Write a short executive "
-    "summary (at most 150 words, plain prose, no markdown headings) for a finance director. "
-    "Use only the facts provided. Do not invent numbers, vendors, or findings. Mention that "
-    "rejected findings were excluded as false positives when there are any."
+    "You are the reporting agent of a financial audit system. Write the report for a finance "
+    "director in this shape: one opening sentence summarising the audit, then 4 to 6 bullet "
+    "points, each starting with '- ' and holding one fact. Wrap key figures in **double asterisks**. "
+    "Cover the records checked and value flagged, confirmed versus rejected versus open, the rules "
+    "with the most findings, the most serious confirmed cases with their record IDs, and rules with "
+    "no confirmed issues. Use only the facts provided. Do not invent numbers, vendors, or findings. "
+    "Mention that rejected findings were excluded as false positives when there are any. "
+    "At most 150 words, no markdown headings."
 )
 
 _NUMBER = re.compile(r"\d[\d,]*\.?\d*")
@@ -18,16 +22,23 @@ _NUMBER = re.compile(r"\d[\d,]*\.?\d*")
 
 def template_report(summary: dict) -> str:
     lines = [
-        f"Audit complete: {summary['total']} findings confirmed "
-        f"({summary['false_positives']} rejected as false positives).",
-        "By severity: " + (", ".join(f"{k} {v}" for k, v in summary["by_severity"].items()) or "none"),
-        "By rule: " + (", ".join(f"{k} {v}" for k, v in summary["by_rule"].items()) or "none"),
+        f"**Audit complete.** **{summary['records']:,} records** checked, "
+        f"**{summary['flagged']} findings** flagged, worth **${summary['value_flagged']:,.2f}**.",
+        f"- **Confirmed:** {summary['confirmed']} worth ${summary['value_confirmed']:,.2f}",
+        f"- **Rejected as false positives:** {summary['rejected']}",
+        f"- **Open, no review needed:** {summary['open']}",
+        "- **By severity:** " + (", ".join(f"{k} {v}" for k, v in summary["by_severity"].items()) or "none"),
+        "**By rule**",
     ]
+    for rule, c in summary["by_rule"].items():
+        lines.append(f"- {rule}: {c['flagged']} flagged, {c['confirmed']} confirmed, {c['rejected']} rejected")
+    if not summary["by_rule"]:
+        lines.append("- none")
     return "\n".join(lines)
 
 
-def _numbers(text: str) -> set[str]:
-    return {n.rstrip(".,").replace(",", "") for n in _NUMBER.findall(text)}
+def _numbers(text: str) -> set[float]:
+    return {round(float(n.rstrip(".,").replace(",", "")), 2) for n in _NUMBER.findall(text)}
 
 
 def write_report(llm, summary: dict, top_findings: list[dict]) -> str:
@@ -37,8 +48,7 @@ def write_report(llm, summary: dict, top_findings: list[dict]) -> str:
     if llm is None:
         return fallback
     try:
-        raised = summary["total"] + summary["false_positives"]
-        facts = f"Counts: {summary}\nFindings raised before review: {raised}\nTop findings: {top_findings}"
+        facts = f"Counts: {summary}\nTop findings: {top_findings}"
         text = str(llm.invoke([("system", SYSTEM), ("human", facts)]).content).strip()
         if not text:
             return fallback

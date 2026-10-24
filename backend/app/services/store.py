@@ -16,15 +16,34 @@ def status_for(finding: dict) -> str:
     return "pending_review" if finding["requires_review"] else "open"
 
 
-def summarize(rows: list[dict]) -> dict:
-    """Counts for the report. Rejected findings are false positives, not totals."""
-    kept = [r for r in rows if r["status"] != "rejected"]
+def _amount(evidence: dict) -> float:
+    value = evidence.get("amount", evidence.get("invoice_amount"))
+    return float(value) if value is not None else 0.0
+
+
+def summarize(rows: list[dict], records: int = 0) -> dict:
+    """Counts for the report. Every flagged finding is either confirmed, rejected as a
+    false positive, or open (needs no review)."""
+    confirmed = [r for r in rows if r["status"] == "approved"]
+    rejected = [r for r in rows if r["status"] == "rejected"]
+    by_rule = {}
+    for rule in sorted({r["rule_id"] for r in rows}):
+        mine = [r for r in rows if r["rule_id"] == rule]
+        by_rule[rule] = {
+            "flagged": len(mine),
+            "confirmed": sum(r["status"] == "approved" for r in mine),
+            "rejected": sum(r["status"] == "rejected" for r in mine),
+        }
     return {
-        "total": len(kept),
-        "false_positives": len(rows) - len(kept),
-        "approved": sum(r["status"] == "approved" for r in rows),
-        "by_severity": dict(Counter(r["severity"] for r in kept)),
-        "by_rule": dict(Counter(r["rule_id"] for r in kept)),
+        "records": records,
+        "flagged": len(rows),
+        "confirmed": len(confirmed),
+        "rejected": len(rejected),
+        "open": len(rows) - len(confirmed) - len(rejected),
+        "value_flagged": sum(_amount(r["evidence"]) for r in rows),
+        "value_confirmed": sum(_amount(r["evidence"]) for r in confirmed),
+        "by_severity": dict(Counter(r["severity"] for r in rows)),
+        "by_rule": by_rule,
     }
 
 
@@ -89,8 +108,12 @@ class PgStore:
     def summary(self, run_id):
         with self.pool.connection() as conn:
             rows = conn.execute(
-                "select rule_id, severity, status from findings where run_id = %s", (run_id,)).fetchall()
-        return summarize(rows)
+                "select rule_id, severity, status, evidence from findings where run_id = %s", (run_id,)).fetchall()
+            dataset = conn.execute(
+                "select d.row_counts from audit_runs r join datasets d on d.id = r.dataset_id where r.id = %s",
+                (run_id,)).fetchone()
+        records = sum(dataset["row_counts"].values())
+        return summarize(rows, records)
 
     def top_findings(self, run_id, n=5):
         with self.pool.connection() as conn:

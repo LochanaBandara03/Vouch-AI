@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import AgentPipeline from "@/components/AgentPipeline";
 import { SeverityBadge, StatusBadge } from "@/components/Badges";
+import ReportText from "@/components/ReportText";
 import Shell, { useMe } from "@/components/Shell";
 import { api, Finding, Run } from "@/lib/api";
 import { supabase } from "@/lib/supabase";
@@ -89,7 +90,9 @@ function RunDetail() {
       {run.report && (
         <section>
           <h2 className="mb-2 font-semibold">Report</h2>
-          <pre className="whitespace-pre-wrap rounded-[2rem] border border-ink/15 bg-paper p-5 text-sm">{run.report}</pre>
+          <div className="rounded-[2rem] border border-ink/15 bg-paper p-6">
+            <ReportText text={run.report} />
+          </div>
         </section>
       )}
 
