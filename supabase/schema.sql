@@ -1,0 +1,236 @@
+-- Vouch AI schema. Run once in the Supabase SQL editor (or psql).
+
+create extension if not exists vector;
+
+create type app_role as enum ('admin', 'auditor', 'reviewer');
+
+-- Identity -----------------------------------------------------------------
+
+create table organizations (
+  id         uuid primary key default gen_random_uuid(),
+  name       text not null,
+  created_at timestamptz not null default now()
+);
+
+create table profiles (
+  id         uuid primary key references auth.users (id) on delete cascade,
+  org_id     uuid not null references organizations (id),
+  email      text,
+  role       app_role not null default 'auditor',
+  created_at timestamptz not null default now()
+);
+
+-- Every sign-up joins one demo organisation. The first user becomes admin.
+create function handle_new_user() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  org uuid;
+  first_user boolean;
+begin
+  select id into org from organizations order by created_at limit 1;
+  if org is null then
+    insert into organizations (name) values ('Demo Company') returning id into org;
+  end if;
+  select not exists (select 1 from profiles) into first_user;
+  insert into profiles (id, org_id, email, role)
+  values (new.id, org, new.email, case when first_user then 'admin' else 'auditor' end::app_role);
+  return new;
+end $$;
+
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function handle_new_user();
+
+create function current_org() returns uuid
+language sql stable security definer set search_path = public as $$
+  select org_id from profiles where id = auth.uid()
+$$;
+
+-- Datasets -----------------------------------------------------------------
+-- Timestamps are `timestamp` (no zone) on purpose: they are company-local times
+-- and the off-hours rule depends on local hours.
+
+create table datasets (
+  id         uuid primary key default gen_random_uuid(),
+  org_id     uuid not null references organizations (id),
+  name       text not null,
+  row_counts jsonb not null default '{}',
+  created_by uuid references profiles (id),
+  created_at timestamptz not null default now()
+);
+
+create table employees (
+  dataset_id     uuid not null references datasets (id) on delete cascade,
+  org_id         uuid not null,
+  employee_id    text not null,
+  name           text,
+  department     text,
+  role           text,
+  approval_limit numeric,
+  primary key (dataset_id, employee_id)
+);
+
+create table vendors (
+  dataset_id   uuid not null references datasets (id) on delete cascade,
+  org_id       uuid not null,
+  vendor_id    text not null,
+  name         text,
+  country      text,
+  bank_account text,
+  created_at   timestamp,
+  primary key (dataset_id, vendor_id)
+);
+
+create table purchase_orders (
+  dataset_id uuid not null references datasets (id) on delete cascade,
+  org_id     uuid not null,
+  po_id      text not null,
+  vendor_id  text,
+  created_by text,
+  amount     numeric,
+  created_at timestamp,
+  primary key (dataset_id, po_id)
+);
+
+create table invoices (
+  dataset_id   uuid not null references datasets (id) on delete cascade,
+  org_id       uuid not null,
+  invoice_id   text not null,
+  po_id        text,
+  vendor_id    text,
+  amount       numeric,
+  invoice_date date,
+  primary key (dataset_id, invoice_id)
+);
+
+create table payments (
+  dataset_id  uuid not null references datasets (id) on delete cascade,
+  org_id      uuid not null,
+  payment_id  text not null,
+  invoice_id  text,
+  vendor_id   text,
+  amount      numeric,
+  paid_at     timestamp,
+  created_by  text,
+  approved_by text,
+  primary key (dataset_id, payment_id)
+);
+
+create table journal_entries (
+  dataset_id uuid not null references datasets (id) on delete cascade,
+  org_id     uuid not null,
+  entry_id   text not null,
+  payment_id text,
+  account    text,
+  debit      numeric,
+  credit     numeric,
+  posted_at  timestamp,
+  posted_by  text,
+  primary key (dataset_id, entry_id)
+);
+
+create table audit_logs (
+  dataset_id  uuid not null references datasets (id) on delete cascade,
+  org_id      uuid not null,
+  log_id      text not null,
+  ts          timestamp,
+  user_id     text,
+  action      text,
+  entity_type text,
+  entity_id   text,
+  detail      text,
+  primary key (dataset_id, log_id)
+);
+
+-- Audit work ---------------------------------------------------------------
+
+create table audit_runs (
+  id           uuid primary key default gen_random_uuid(),
+  org_id       uuid not null references organizations (id),
+  dataset_id   uuid not null references datasets (id) on delete cascade,
+  status       text not null default 'queued' check (status in (
+                 'queued', 'planning', 'detecting', 'awaiting_review',
+                 'resuming', 'reporting', 'completed', 'failed')),
+  current_step text,
+  scope        text,
+  plan         jsonb,
+  summary      jsonb,
+  report       text,
+  error        text,
+  created_by   uuid references profiles (id),
+  created_at   timestamptz not null default now(),
+  updated_at   timestamptz not null default now()
+);
+
+create table findings (
+  id              uuid primary key default gen_random_uuid(),
+  run_id          uuid not null references audit_runs (id) on delete cascade,
+  org_id          uuid not null,
+  rule_id         text not null,
+  severity        text not null check (severity in ('high', 'medium', 'low')),
+  record_type     text not null,
+  record_id       text not null,
+  evidence        jsonb not null default '{}',
+  explanation     text,
+  confidence      real not null default 1.0,
+  requires_review boolean not null default false,
+  status          text not null default 'open'
+                  check (status in ('open', 'pending_review', 'approved', 'rejected')),
+  reviewed_by     uuid references profiles (id),
+  reviewed_at     timestamptz,
+  review_note     text
+);
+create index findings_run_idx on findings (run_id);
+create index findings_pending_idx on findings (org_id) where status = 'pending_review';
+
+-- Append-only trace of every agent action.
+create table agent_steps (
+  id         bigint generated always as identity primary key,
+  run_id     uuid not null references audit_runs (id) on delete cascade,
+  org_id     uuid not null,
+  agent      text not null,
+  action     text not null,
+  detail     jsonb,
+  created_at timestamptz not null default now()
+);
+create index agent_steps_run_idx on agent_steps (run_id, id);
+
+-- Final phase: policy documents for the compliance agent.
+create table policy_chunks (
+  id        uuid primary key default gen_random_uuid(),
+  org_id    uuid not null references organizations (id),
+  source    text not null,
+  content   text not null,
+  embedding vector(1536)
+);
+
+-- Row Level Security -------------------------------------------------------
+-- The backend connects as the database owner and scopes every query itself.
+-- Browser-readable policies exist only for what the UI reads directly or
+-- needs for Realtime. Raw financial tables and policy_chunks have none.
+
+alter table organizations    enable row level security;
+alter table profiles         enable row level security;
+alter table datasets         enable row level security;
+alter table employees        enable row level security;
+alter table vendors          enable row level security;
+alter table purchase_orders  enable row level security;
+alter table invoices         enable row level security;
+alter table payments         enable row level security;
+alter table journal_entries  enable row level security;
+alter table audit_logs       enable row level security;
+alter table audit_runs       enable row level security;
+alter table findings         enable row level security;
+alter table agent_steps      enable row level security;
+alter table policy_chunks    enable row level security;
+
+create policy org_read on organizations for select using (id = current_org());
+create policy org_read on profiles      for select using (org_id = current_org());
+create policy org_read on datasets      for select using (org_id = current_org());
+create policy org_read on audit_runs    for select using (org_id = current_org());
+create policy org_read on findings      for select using (org_id = current_org());
+create policy org_read on agent_steps   for select using (org_id = current_org());
+
+-- Realtime ---------------------------------------------------------------
+
+alter publication supabase_realtime add table agent_steps, audit_runs;

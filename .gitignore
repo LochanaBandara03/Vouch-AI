@@ -1,0 +1,33 @@
+# Secrets: any .env file at any depth, except the committed templates
+.env
+.env.*
+!.env.example
+!.env.local.example
+
+# Claude Code: personal and local files only.
+# CLAUDE.md, .claude/skills/ and .claude/agents/ stay tracked so the team shares them.
+.claude/settings.local.json
+.claude/scratch/
+.claude/worktrees/
+CLAUDE.local.md
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Node / Next.js
+node_modules/
+.next/
+next-env.d.ts
+*.tsbuildinfo
+
+# Generated data (labels.csv is the private answer key)
+out/
+data_gen/out/
+
+# OS and editor
+.DS_Store
+Thumbs.db

@@ -1,0 +1,98 @@
+import sys
+from pathlib import Path
+
+import pytest
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "data_gen"))
+
+from generate import generate  # noqa: E402
+
+from app.agents.graph import build_graph  # noqa: E402
+from app.services.store import status_for, summarize  # noqa: E402
+
+
+class FakeStore:
+    def __init__(self, frames):
+        self.frames = frames
+        self.status = None
+        self.findings: list[dict] = []
+        self.steps: list[tuple[str, str]] = []
+        self.report = None
+
+    def set_status(self, run_id, status, step=None):
+        self.status = status
+
+    def add_step(self, run_id, org_id, agent, action, detail=None):
+        self.steps.append((agent, action))
+
+    def load_frames(self, dataset_id, org_id):
+        return self.frames
+
+    def save_plan(self, run_id, plan):
+        pass
+
+    def save_findings(self, run_id, org_id, findings):
+        self.findings = [{**f, "status": status_for(f)} for f in findings]
+
+    def summary(self, run_id):
+        return summarize(self.findings)
+
+    def top_findings(self, run_id, n=5):
+        return self.findings[:n]
+
+    def complete(self, run_id, summary, report):
+        self.status, self.report = "completed", report
+
+    def fail(self, run_id, error):
+        self.status = "failed"
+
+
+@pytest.fixture
+def setup():
+    frames, labels = generate(pos=300, seed=7)
+    store = FakeStore(frames)
+    graph = build_graph(store, InMemorySaver())
+    state = {"run_id": "r1", "dataset_id": "d1", "org_id": "o1", "scope": None}
+    config = {"configurable": {"thread_id": "r1"}}
+    return store, graph, state, config, labels
+
+
+def test_pauses_for_review_then_completes(setup):
+    store, graph, state, config, labels = setup
+    graph.invoke(state, config)
+
+    assert graph.get_state(config).next == ("review_gate",)
+    assert store.status == "awaiting_review"
+    assert len(store.findings) == len(labels)
+
+    pending = [f for f in store.findings if f["status"] == "pending_review"]
+    assert pending
+    for f in pending[:2]:
+        f["status"] = "rejected"
+    for f in pending[2:]:
+        f["status"] = "approved"
+
+    graph.invoke(Command(resume={"reviewed": True}), config)
+
+    assert graph.get_state(config).next == ()
+    assert store.status == "completed"
+    assert store.report
+    assert summarize(store.findings)["false_positives"] == 2
+    assert store.steps.count(("review_gate", "Paused")) == 1
+    assert store.steps.count(("review_gate", "Resumed")) == 1
+
+
+def test_skips_review_when_nothing_high_risk(setup):
+    store, graph, state, _, _ = setup
+    frames = {**store.frames, "payments": store.frames["payments"].iloc[0:0]}
+    quiet = FakeStore(frames)
+    quiet_graph = build_graph(quiet, InMemorySaver())
+    config = {"configurable": {"thread_id": "r2"}}
+
+    quiet_graph.invoke(state, config)
+
+    assert quiet_graph.get_state(config).next == ()
+    assert quiet.status == "completed"
+    assert ("review_gate", "Paused") not in quiet.steps

@@ -1,0 +1,43 @@
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from langgraph.checkpoint.postgres import PostgresSaver
+
+from app.agents.graph import build_graph
+from app.agents.llm import get_llm
+from app.api.routes import admin, datasets, findings, runs
+from app.core.config import get_settings
+from app.core.db import make_pool
+from app.services.store import PgStore
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = get_settings()
+    pool = make_pool(settings.database_url)
+    pool.open()
+    checkpointer = PostgresSaver(pool)
+    checkpointer.setup()
+    app.state.pool = pool
+    app.state.graph = build_graph(PgStore(pool), checkpointer, get_llm(settings.llm_model))
+    yield
+    pool.close()
+
+
+app = FastAPI(title="Vouch AI", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=get_settings().cors_origins,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+for module in (datasets, runs, findings, admin):
+    app.include_router(module.router)

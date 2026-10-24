@@ -1,0 +1,23 @@
+import type { Metadata } from "next";
+import { EB_Garamond, Figtree } from "next/font/google";
+import "./globals.css";
+
+const garamond = EB_Garamond({
+  subsets: ["latin"],
+  style: ["normal", "italic"],
+  variable: "--font-garamond",
+});
+const figtree = Figtree({ subsets: ["latin"], variable: "--font-figtree" });
+
+export const metadata: Metadata = {
+  title: "Vouch AI",
+  description: "Agents find it. Evidence proves it. You decide.",
+};
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="en" className={`${garamond.variable} ${figtree.variable}`}>
+      <body className="min-h-screen bg-mist text-ink antialiased">{children}</body>
+    </html>
+  );
+}

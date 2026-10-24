@@ -1,0 +1,29 @@
+@import "tailwindcss";
+
+/* Palette: deep forest ink on pale sage-white, with a lime "verified" accent. */
+@theme inline {
+  --color-mist: #f1f5ee;
+  --color-paper: #fbfdf9;
+  --color-ink: #0f2a24;
+  --color-lime: #c9f26b;
+  --color-sage: #d6e2d0;
+  --color-sage-soft: #e1ebdb;
+  --color-muted: #5d7068;
+  --font-serif: var(--font-garamond), Georgia, serif;
+  --font-sans: var(--font-figtree), Arial, sans-serif;
+}
+
+body {
+  font-family: var(--font-sans);
+}
+
+h1,
+h2,
+h3 {
+  font-family: var(--font-serif);
+  font-weight: 400;
+}
+
+html {
+  scroll-behavior: smooth;
+}
