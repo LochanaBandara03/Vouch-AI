@@ -159,6 +159,57 @@ To describe the data you want in plain English, use the data-creation agent:
 uv run python ../data_gen/create_dataset.py "realistic data, 800 purchase orders" --out ../data_gen/out
 ```
 
+## Dataset files
+
+`data_gen/` holds three folders with the same nine CSV files and the same columns. They
+differ only in size. The demo uses `out`.
+
+| Folder | Purchase orders | Labels | Negatives |
+|---|---|---|---|
+| `out` | 822 | 51 | 120 |
+| `out_small` | 258 | 25 | 33 |
+| `out_large` | 2,527 | 153 | 163 |
+
+### What each file teaches
+
+The six business tables are what an audit reads. The audit uses them to find the
+anomalies. The last two files are the answer key and are never uploaded.
+
+| File | Rows in `out` | What it holds | What it teaches the audit |
+|---|---|---|---|
+| `employees.csv` | 25 | Staff with department, role and `approval_limit` | Who may approve how much. `approval_limit_breach` and `segregation_of_duties` compare against these limits. |
+| `vendors.csv` | 65 | Suppliers with country, bank account and creation date | The vendor master list. `ghost_vendor` flags a payment to a vendor that has no purchase order. |
+| `purchase_orders.csv` | 822 | One order per row: vendor, creator, amount, date | The approved amount. `invoice_po_mismatch` checks each invoice against its order. |
+| `invoices.csv` | 822 | Invoices linked to a PO and a vendor | The billed amount. Invoices more than 5% away from the PO are flagged. |
+| `payments.csv` | 853 | Payments linked to an invoice, with `created_by` and `approved_by` | The core table. It drives `duplicate_payment` (same vendor and amount within 7 days), `segregation_of_duties` (creator equals approver), `approval_limit_breach` and `ghost_vendor`. |
+| `journal_entries.csv` | 847 | Ledger lines for each payment, with `posted_at` and `posted_by` | Whether a payment reached the books. `unrecorded_payment` flags a payment with no entry. `off_hours_posting` checks posting time. There are 6 fewer rows than payments, which are the planted unrecorded payments. |
+| `audit_logs.csv` | 1,736 | The system activity log: who did what, when, on which record | Reconciliation against the records. In the current output it holds only `login`, `payment_create` and `payment_approve`. No rule reads it yet. It is meant for the three log-based rules that are not built (`approval_log_mismatch`, `bank_change_before_payment`, `approval_after_payment`). |
+| `labels.csv` | 51 | Planted anomalies: rule, record ID, note | The answer key. `evaluate.py` uses it to compute precision and recall per rule. The upload endpoint ignores it. |
+| `negatives.csv` | 120 | Legitimate records that look suspicious, marked `expected = clean` | Where the rules must not fire. `evaluate.py --hard` uses it to show how each rule handles look-alikes. |
+
+`labels.csv` in `out` plants these cases:
+
+| Rule | Labels | Planted case |
+|---|---|---|
+| `duplicate_payment` | 8 | A copy of an earlier payment |
+| `invoice_po_mismatch` | 8 | An invoice 8 to 35% above its PO |
+| `segregation_of_duties` | 8 | A manager created and approved the same payment |
+| `approval_limit_breach` | 8 | An approver whose limit is below the amount |
+| `off_hours_posting` | 8 | A journal posted at a weekend or between 22:00 and 04:59 |
+| `ghost_vendor` | 5 | A payment to a recent vendor with no PO or invoice |
+| `unrecorded_payment` | 6 | A payment with no ledger entry |
+
+`negatives.csv` in `out` holds the legitimate look-alikes the rules must leave alone:
+
+| Kind | Rows | Why it looks suspicious |
+|---|---|---|
+| `within_tolerance_variance` | 40 | Invoice 3 to 4% over the PO, inside the 5% tolerance |
+| `instalments` | 30 | One invoice paid in parts, approved within the limit |
+| `at_limit_approvals` | 12 | Amount equals the approver's limit exactly |
+| `recurring_rent` | 12 | Exact 12,000.00 payment, round but repeating |
+| `month_end_weekend_postings` | 16 | Weekend posting made by Finance at close |
+| `repeat_orders` | 10 | Same vendor and amount within days on different invoices |
+
 ## Demo script
 
 1. Open the landing page, click **Get started**, and sign up. You are the admin.
