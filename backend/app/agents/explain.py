@@ -18,6 +18,21 @@ TEMPLATES = {
         "Payment {payment_id} ({amount:,.2f}, paid {paid_at}) has no journal entry."),
     "off_hours_posting": (
         "Journal entry {entry_id} for payment {payment_id} was posted at {posted_at} ({reason})."),
+    "split_payment": (
+        "Payment {payment_id} to vendor {vendor_id} is one of {parts} payments totalling {total:,.2f} within "
+        "{span_days} days. Each fits its approver's limit, but together they exceed the highest limit of "
+        "{approval_limit:,.2f}."),
+    "round_amount": (
+        "Payment {payment_id} to vendor {vendor_id} is an exact round sum of {amount:,.2f} and is not part of "
+        "a recurring series."),
+    "bank_change_before_payment": (
+        "Payment {payment_id} ({amount:,.2f}) to vendor {vendor_id} was made {hours_before} hours after the "
+        "vendor's bank details were changed by {changed_by}."),
+    "approval_log_mismatch": (
+        "Payment {payment_id} ({amount:,.2f}) is recorded as approved by {approved_by}, but {reason}."),
+    "approval_after_payment": (
+        "Payment {payment_id} ({amount:,.2f}) was paid on {paid_at} but its approval was logged "
+        "{days_late} days later, on {approved_at}."),
 }
 
 

@@ -51,7 +51,9 @@ new one, and merges any duplicate records it finds during the monthly vendor rev
 
 ### 2.5 Changes to bank details
 Vendor bank details are changed only on written instruction from the vendor, verified by a call to
-a number already held on file. Accounts Payable never changes bank details on its own.
+a number already held on file. Accounts Payable never changes bank details on its own. No payment is
+released to a vendor within 3 days after its bank details change, until the change is confirmed again.
+Rules: bank_change_before_payment
 
 ## 3. Purchase orders
 
@@ -96,6 +98,12 @@ Rules: duplicate_payment
 Accounts Payable pays each invoice on the due date stated in its payment terms. Early payment needs
 the approval of the CFO.
 
+### 4.6 Round-sum invoices
+An invoice or payment for an exact round sum of 5,000 or more, such as 12,000.00, is unusual for goods
+or services priced per unit. Accounts Payable asks purchasing to confirm the basis of the amount before
+release. A fixed recurring charge, such as rent paid every month, is not a round-sum exception.
+Rules: round_amount
+
 ## 5. Payment approval
 
 ### 5.1 Approval limits
@@ -107,7 +115,7 @@ Rules: approval_limit_breach
 ### 5.2 No splitting
 A payment is never divided into smaller payments to keep each one under an approval limit.
 Where an invoice is paid in instalments, the approver's limit must cover the full invoice total.
-Rules: approval_limit_breach
+Rules: approval_limit_breach, split_payment
 
 ### 5.3 Approval within the limit
 An approver must not approve a payment above their own limit. If the amount is above the limit, the
@@ -127,6 +135,14 @@ Rules: segregation_of_duties
 ### 5.6 Approval before release
 A payment is released only after it has been approved. An approval recorded after the payment date is
 a control failure and is reported to Internal Audit.
+Rules: approval_after_payment
+
+### 5.7 Approval recorded in the system log
+Every payment approval is recorded in the system activity log under the approver's own user. An approval
+made on behalf of another person is logged under the delegate and states who delegated it. A payment with no
+logged approval, or one logged under a different person without a stated delegation, is reported to Internal
+Audit.
+Rules: approval_log_mismatch
 
 ## 6. Duplicate payments
 

@@ -28,7 +28,7 @@ def finding(rule_id, explanation="x"):
 def test_policy_parses_every_clause_in_order():
     policy = parse_policy(POLICY_PATH.read_text(encoding="utf-8"))
     numbers = [c.clause for c in policy]
-    assert len(numbers) == 40
+    assert len(numbers) == 42
     assert numbers[0] == "1.1" and numbers[-1] == "9.4"
     assert next(c for c in policy if c.clause == "2.1").rules == ("ghost_vendor",)
     assert "5 percent" in next(c for c in policy if c.clause == "4.2").text

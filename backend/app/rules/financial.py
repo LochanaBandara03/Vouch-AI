@@ -120,6 +120,117 @@ def off_hours_posting(f: Frames) -> list[Finding]:
     ]
 
 
+SPLIT_WINDOW = timedelta(days=7)
+BANK_CHANGE_WINDOW = timedelta(days=3)
+ROUND_FLOOR = 5_000
+ROUND_STEP = 1_000
+RECURRING_MONTHS = 3
+
+
+def split_payment(f: Frames) -> list[Finding]:
+    """One invoice paid in parts to one vendor, all approved by one person, within 7 days. Each part
+    fits the approver's limit but together they exceed it. The part that crosses the limit is
+    flagged, once. Splitting only avoids a limit when one person signs every part of one invoice, so
+    unrelated payments to a busy vendor are not grouped (on clean data they land in the same week by
+    chance). Exact repeats of an amount are left to duplicate_payment."""
+    p = f["payments"].dropna(subset=["invoice_id"]).merge(
+        f["employees"][["employee_id", "approval_limit"]], left_on="approved_by", right_on="employee_id", how="inner")
+    p = p[p["amount"] <= p["approval_limit"]].sort_values(["paid_at", "payment_id"])
+    out = []
+    for (vendor, _approver, _invoice), group in p.groupby(["vendor_id", "approved_by", "invoice_id"]):
+        cluster: list = []
+        for r in group.itertuples():
+            if cluster and r.paid_at - cluster[0].paid_at > SPLIT_WINDOW:
+                cluster = []
+            if any(c.amount == r.amount for c in cluster):
+                continue
+            cluster.append(r)
+            total = sum(c.amount for c in cluster)
+            limit = max(c.approval_limit for c in cluster)
+            if len(cluster) >= 2 and total > limit:
+                out.append(_finding("split_payment", "high", "payment", r.payment_id, _evidence(
+                    payment_id=r.payment_id, vendor_id=vendor, amount=r.amount, total=round(total, 2),
+                    approval_limit=limit, parts=len(cluster), part_ids=[c.payment_id for c in cluster],
+                    span_days=round((r.paid_at - cluster[0].paid_at).total_seconds() / 86400, 1))))
+                cluster = []
+    return out
+
+
+def round_amount(f: Frames) -> list[Finding]:
+    """Whole-thousand payments from 5,000 up, unless the vendor is paid that amount in 3 or more months."""
+    p = f["payments"]
+    months = (p.assign(month=p["paid_at"].dt.to_period("M"))
+              .groupby(["vendor_id", "amount"])["month"].nunique())
+    round_sum = p[(p["amount"] >= ROUND_FLOOR) & (p["amount"] % ROUND_STEP == 0)]
+    return [
+        _finding("round_amount", "low", "payment", r.payment_id, _evidence(
+            payment_id=r.payment_id, vendor_id=r.vendor_id, amount=r.amount))
+        for r in round_sum.itertuples()
+        if months.get((r.vendor_id, r.amount), 0) < RECURRING_MONTHS
+    ]
+
+
+def _logs(f: Frames, action: str) -> pd.DataFrame | None:
+    """Audit-log rows for one action, or None when the optional audit_logs table is missing or empty."""
+    logs = f.get("audit_logs")
+    if logs is None or len(logs) == 0:
+        return None
+    return logs[logs["action"] == action]
+
+
+def bank_change_before_payment(f: Frames) -> list[Finding]:
+    changes = _logs(f, "vendor_bank_change")
+    if changes is None:
+        return []
+    changes = changes[["entity_id", "ts", "user_id"]].rename(
+        columns={"entity_id": "vendor_id", "ts": "changed_at", "user_id": "changed_by"})
+    m = f["payments"].merge(changes, on="vendor_id")
+    m["gap"] = m["paid_at"] - m["changed_at"]
+    m = m[(m["gap"] >= timedelta(0)) & (m["gap"] <= BANK_CHANGE_WINDOW)]
+    m = m.sort_values("gap").drop_duplicates("payment_id").sort_values(["paid_at", "payment_id"])
+    return [
+        _finding("bank_change_before_payment", "high", "payment", r.payment_id, _evidence(
+            payment_id=r.payment_id, vendor_id=r.vendor_id, amount=r.amount, paid_at=r.paid_at,
+            changed_at=r.changed_at, changed_by=r.changed_by, hours_before=round(r.gap.total_seconds() / 3600, 1)))
+        for r in m.itertuples()
+    ]
+
+
+def approval_log_mismatch(f: Frames) -> list[Finding]:
+    approvals = _logs(f, "payment_approve")
+    if approvals is None:
+        return []
+    logged: dict[str, list[tuple[str, str]]] = {}
+    for r in approvals.itertuples():
+        logged.setdefault(r.entity_id, []).append((r.user_id, str(r.detail or "")))
+    out = []
+    for r in f["payments"].itertuples():
+        entries = logged.get(r.payment_id, [])
+        if any(user == r.approved_by or "delegat" in detail.lower() for user, detail in entries):
+            continue
+        reason = (f"the system log shows {entries[0][0]} approving it" if entries
+                  else "the system log has no approval for it")
+        out.append(_finding("approval_log_mismatch", "medium", "payment", r.payment_id, _evidence(
+            payment_id=r.payment_id, approved_by=r.approved_by, logged_by=entries[0][0] if entries else None,
+            amount=r.amount, reason=reason)))
+    return out
+
+
+def approval_after_payment(f: Frames) -> list[Finding]:
+    approvals = _logs(f, "payment_approve")
+    if approvals is None:
+        return []
+    first = approvals.groupby("entity_id")["ts"].min().rename("approved_at")
+    m = f["payments"].merge(first, left_on="payment_id", right_index=True)
+    m = m[m["approved_at"] > m["paid_at"]]
+    return [
+        _finding("approval_after_payment", "medium", "payment", r.payment_id, _evidence(
+            payment_id=r.payment_id, amount=r.amount, paid_at=r.paid_at, approved_at=r.approved_at,
+            days_late=round((r.approved_at - r.paid_at).total_seconds() / 86400, 1)))
+        for r in m.itertuples()
+    ]
+
+
 @dataclass(frozen=True)
 class Rule:
     id: str
@@ -136,6 +247,14 @@ RULES: dict[str, Rule] = {r.id: r for r in [
     Rule("invoice_po_mismatch", "Invoice differs from its purchase order by more than 5%", "medium", invoice_po_mismatch),
     Rule("unrecorded_payment", "Payment with no journal entry", "medium", unrecorded_payment),
     Rule("off_hours_posting", "Journal posted at a weekend or between 22:00 and 04:59", "low", off_hours_posting),
+    Rule("split_payment", "Payments to one vendor within 7 days that each fit the approver's limit but together exceed it",
+         "high", split_payment),
+    Rule("round_amount", "Whole-thousand payment of 5,000 or more that is not a recurring charge", "low", round_amount),
+    Rule("bank_change_before_payment", "Payment within 3 days after the vendor's bank details changed",
+         "high", bank_change_before_payment),
+    Rule("approval_log_mismatch", "Payment approval missing from the system log or logged under someone else",
+         "medium", approval_log_mismatch),
+    Rule("approval_after_payment", "Payment approval logged after the payment was made", "medium", approval_after_payment),
 ]}
 
 

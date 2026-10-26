@@ -31,6 +31,11 @@ DEFAULT_COUNTS = {
     "off_hours_posting": 8,
     "unrecorded_payment": 6,
     "ghost_vendor": 5,
+    "split_payment": 5,
+    "round_amount": 6,
+    "bank_change_before_payment": 6,
+    "approval_log_mismatch": 10,
+    "approval_after_payment": 6,
 }
 
 # Legitimate records that stress the rules. Planted only when asked for (see HARD_DEFAULTS).
@@ -41,20 +46,28 @@ DEFAULT_COUNTS = {
 #   at_limit_approvals          amount exactly equals the approver's limit; not a breach
 #   recurring_rent              identical monthly payments; the duplicate window must not catch them
 #   late_evening_logins         background noise in audit_logs
+#   delegated_approvals         the log shows a delegate approving, and says so; not a log mismatch
+#   legitimate_bank_changes     a vendor bank change with no payment in the next 3 days
+# at_limit_approvals also records an expected-flagged look-alike for round_amount: an approval
+# limit is a round number, and the rule is not tuned to hide that.
 NEGATIVE_KINDS = (
     "month_end_weekend_postings", "repeat_orders", "within_tolerance_variance",
     "instalments", "at_limit_approvals", "recurring_rent", "late_evening_logins",
+    "delegated_approvals", "legitimate_bank_changes",
 )
 HARD_DEFAULTS = {
     "month_end_weekend_postings": 8, "repeat_orders": 5, "within_tolerance_variance": 20,
     "instalments": 6, "at_limit_approvals": 6, "recurring_rent": 12, "late_evening_logins": 15,
+    "delegated_approvals": 8, "legitimate_bank_changes": 10,
 }
 
 RECORD_TYPES = {
     "duplicate_payment": "payment", "invoice_po_mismatch": "invoice",
     "segregation_of_duties": "payment", "approval_limit_breach": "payment",
     "off_hours_posting": "journal_entry", "unrecorded_payment": "payment",
-    "ghost_vendor": "payment",
+    "ghost_vendor": "payment", "split_payment": "payment", "round_amount": "payment",
+    "bank_change_before_payment": "payment", "approval_log_mismatch": "payment",
+    "approval_after_payment": "payment",
 }
 
 
@@ -200,6 +213,8 @@ def build(pos: int = 600, seed: int = 42, counts: dict[str, int] | None = None,
     mismatch = take(counts["invoice_po_mismatch"])
     offhours = take(counts["off_hours_posting"])
     unrecorded = take(counts["unrecorded_payment"])
+    split = take(counts["split_payment"])
+    rounds = take(counts["round_amount"])
     at_limit = take(neg["at_limit_approvals"])
     variance = take(neg["within_tolerance_variance"])
     instal = take(neg["instalments"], lambda p: p["amount"] >= 1_000)
@@ -249,6 +264,28 @@ def build(pos: int = 600, seed: int = 42, counts: dict[str, int] | None = None,
                                                  minutes=rng.randint(0, 59))
         label("off_hours_posting", "journal_entry", entry["entry_id"], "posted out of hours")
 
+    for p in split:
+        # One invoice paid in two parts within a few days. Each part fits the manager's limit,
+        # the invoice does not, and the parts add up to the invoice so it is not a double payment.
+        boss = rng.choice([e for e in employees if e["role"] == "manager" and e["employee_id"] != p["created_by"]])
+        total = round(rng.uniform(26_000, 40_000), 2)
+        first = round(total * rng.uniform(0.40, 0.60), 2)
+        set_amount(p, first, po=False)
+        invoices[inv_idx[p["invoice_id"]]]["amount"] = total
+        purchase_orders[po_idx[invoices[inv_idx[p["invoice_id"]]]["po_id"]]]["amount"] = total
+        p["approved_by"] = boss["employee_id"]
+        part = {**p, "payment_id": f"PAY{len(payments) + 1:05d}", "amount": round(total - first, 2),
+                "paid_at": _business_time(rng, p["paid_at"] + timedelta(days=rng.randint(1, 3)))}
+        payments.append(part)
+        add_journal(part)
+        label("split_payment", "payment", part["payment_id"], "invoice paid in two parts under the limit")
+
+    for p in rounds:
+        amount = float(rng.randint(6, 22) * 1000)
+        set_amount(p, amount, po=True)
+        p["approved_by"] = approver_for(amount, p["created_by"])
+        label("round_amount", "payment", p["payment_id"], "exact round sum")
+
     # Hard negatives. They run before the unrecorded pops, which shift journal positions.
     for p in at_limit:
         boss = rng.choice([e for e in employees
@@ -257,6 +294,8 @@ def build(pos: int = 600, seed: int = 42, counts: dict[str, int] | None = None,
         p["approved_by"] = boss["employee_id"]
         negative("at_limit_approvals", "approval_limit_breach", "payment", p["payment_id"],
                  "clean", "amount equals the approver's limit")
+        negative("at_limit_approvals", "round_amount", "payment", p["payment_id"],
+                 "flagged", "an approval limit is a round number")
 
     for p in variance:
         set_amount(p, round(p["amount"] * (1 + rng.uniform(0.03, 0.045)), 2), po=False)
@@ -312,6 +351,8 @@ def build(pos: int = 600, seed: int = 42, counts: dict[str, int] | None = None,
             rent = new_chain(landlord, 12_000.00, clerk, _business_time(rng, datetime(YEAR, month, 1)))
             negative("recurring_rent", "duplicate_payment", "payment", rent["payment_id"],
                      "clean", "fixed monthly rent")
+            negative("recurring_rent", "round_amount", "payment", rent["payment_id"],
+                     "clean", "round but repeating, so not a round-sum payment")
 
     for p in unrecorded:
         journal.pop(next(n for n, j in enumerate(journal) if j["payment_id"] == p["payment_id"]))
@@ -332,6 +373,56 @@ def build(pos: int = 600, seed: int = 42, counts: dict[str, int] | None = None,
         add_journal(pay)
         label("ghost_vendor", "payment", pay["payment_id"], "vendor has no purchase orders")
 
+    # Log-based anomalies and negatives are drawn last, once every payment exists, so a planted
+    # bank change cannot be followed by an unplanned payment to the same vendor.
+    vendor_by_id = {v["vendor_id"]: v for v in vendors}
+    by_vendor: dict[str, list[dict]] = {}
+    for q in payments:
+        by_vendor.setdefault(q["vendor_id"], []).append(q)
+
+    def isolated(p: dict) -> bool:
+        return all(q is p or abs(q["paid_at"] - p["paid_at"]) > timedelta(days=4) for q in by_vendor[p["vendor_id"]])
+
+    def account() -> str:
+        return f"{rng.randint(10**9, 10**10 - 1)}"
+
+    bank_changes: list[dict] = []
+    for p in take(counts["bank_change_before_payment"], isolated):
+        bank_changes.append({"vendor": p["vendor_id"], "user": rng.choice(creators),
+                             "ts": p["paid_at"] - timedelta(hours=rng.randint(2, 60), minutes=rng.randint(0, 59))})
+        label("bank_change_before_payment", "payment", p["payment_id"], "paid soon after a bank detail change")
+
+    for _ in range(neg["legitimate_bank_changes"]):
+        for _attempt in range(100):
+            vendor = rng.choice(vendors[:60])["vendor_id"]
+            ts = _business_time(rng, datetime(YEAR, rng.randint(1, 12), rng.randint(1, 28)))
+            if not any(ts <= q["paid_at"] <= ts + timedelta(days=3.5) for q in by_vendor.get(vendor, [])):
+                break
+        bank_changes.append({"vendor": vendor, "user": rng.choice(creators), "ts": ts})
+        negative("legitimate_bank_changes", "bank_change_before_payment", "vendor", vendor,
+                 "clean", "bank change with no payment in the next 3 days")
+
+    approver_in_log: dict[str, tuple[str, str]] = {}   # payment id -> (user, detail) shown by the approve entry
+    not_in_log: set[str] = set()
+    approved_at: dict[str, datetime] = {}
+    others = [e["employee_id"] for e in employees]
+    missing = (counts["approval_log_mismatch"] + 1) // 2
+    for p in take(missing):
+        not_in_log.add(p["payment_id"])
+        label("approval_log_mismatch", "payment", p["payment_id"], "approval missing from the log")
+    for p in take(counts["approval_log_mismatch"] - missing):
+        approver_in_log[p["payment_id"]] = (rng.choice([e for e in others if e != p["approved_by"]]), "")
+        label("approval_log_mismatch", "payment", p["payment_id"], "log shows another approver")
+    for p in take(counts["approval_after_payment"]):
+        approved_at[p["payment_id"]] = p["paid_at"] + timedelta(days=rng.randint(1, 5), minutes=rng.randint(0, 300))
+        label("approval_after_payment", "payment", p["payment_id"], "approved after payment")
+    delegated = take(neg["delegated_approvals"])
+    for p in delegated:
+        delegate = rng.choice([e for e in others if e != p["approved_by"]])
+        approver_in_log[p["payment_id"]] = (delegate, f"delegated by {p['approved_by']}")
+        negative("delegated_approvals", "approval_log_mismatch", "payment", p["payment_id"],
+                 "clean", "documented delegation in the log")
+
     # Renumber payments and entries in time order so IDs reveal nothing about what was planted.
     pay_map = {p["payment_id"]: f"PAY{n:05d}" for n, p in
                enumerate(sorted(payments, key=lambda p: (p["paid_at"], p["payment_id"])), 1)}
@@ -349,15 +440,25 @@ def build(pos: int = 600, seed: int = 42, counts: dict[str, int] | None = None,
         return {"payment": pay_map, "journal_entry": je_map}.get(rtype, {}).get(rid, rid)
 
     logs = []
+    old_id = {new: old for old, new in pay_map.items()}
     for p in payments:
-        for action, user, ts in (("payment_create", p["created_by"], p["paid_at"] - timedelta(hours=1)),
-                                 ("payment_approve", p["approved_by"], p["paid_at"] - timedelta(minutes=30))):
-            logs.append({"log_id": f"LOG{len(logs) + 1:06d}", "ts": ts, "user_id": user, "action": action,
-                         "entity_type": "payment", "entity_id": p["payment_id"], "detail": ""})
+        old = old_id[p["payment_id"]]
+        logs.append({"log_id": "", "ts": p["paid_at"] - timedelta(hours=1), "user_id": p["created_by"],
+                     "action": "payment_create", "entity_type": "payment", "entity_id": p["payment_id"], "detail": ""})
+        if old in not_in_log:
+            continue
+        user, detail = approver_in_log.get(old, (p["approved_by"], ""))
+        logs.append({"log_id": "", "ts": approved_at.get(old, p["paid_at"] - timedelta(minutes=30)),
+                     "user_id": user, "action": "payment_approve", "entity_type": "payment",
+                     "entity_id": p["payment_id"], "detail": detail})
+    for change in bank_changes:
+        logs.append({"log_id": "", "ts": change["ts"], "user_id": change["user"], "action": "vendor_bank_change",
+                     "entity_type": "vendor", "entity_id": change["vendor"],
+                     "detail": f"bank account {account()} -> {vendor_by_id[change['vendor']]['bank_account']}"})
     for _ in range(neg["late_evening_logins"]):
         user = rng.choice(finance)
         day = start + timedelta(days=rng.randint(0, 360))
-        logs.append({"log_id": f"LOG{len(logs) + 1:06d}",
+        logs.append({"log_id": "",
                      "ts": day + timedelta(hours=rng.randint(19, 23), minutes=rng.randint(0, 59)),
                      "user_id": user, "action": "login", "entity_type": "session", "entity_id": user,
                      "detail": ""})
@@ -393,8 +494,9 @@ def build(pos: int = 600, seed: int = 42, counts: dict[str, int] | None = None,
         "at_limit_approvals": len(at_limit), "within_tolerance_variance": len(variance),
         "instalments": len(instal), "repeat_orders": len(repeat),
         "month_end_weekend_postings": len(weekend),
-        "recurring_rent": int((negatives_key["kind"] == "recurring_rent").sum()),
+        "recurring_rent": min(neg["recurring_rent"], 12),
         "late_evening_logins": neg["late_evening_logins"],
+        "delegated_approvals": len(delegated), "legitimate_bank_changes": neg["legitimate_bank_changes"],
     })
     return Dataset(frames, answer_key, negatives_key, planted)
 
