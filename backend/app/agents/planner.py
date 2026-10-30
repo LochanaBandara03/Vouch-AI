@@ -27,6 +27,11 @@ Areas and their checks:
 - invoices that differ from their purchase order: invoice_po_mismatch
 - payments with no journal entry: unrecorded_payment
 - weekend or night-time journal postings: off_hours_posting
+- one payment cut into smaller payments to stay under an approval limit: split_payment
+- exact round-sum payments: round_amount
+- payments soon after a vendor's bank details changed: bank_change_before_payment
+- approvals missing from the system log or logged under another person: approval_log_mismatch
+- approvals recorded after the payment was made: approval_after_payment
 
 The reason is one plain sentence an auditor can read, naming the scope and the checks chosen."""
 

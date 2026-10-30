@@ -108,6 +108,7 @@ create table invoices (
   dataset_id   uuid not null references datasets (id) on delete cascade,
   org_id       uuid not null,
   invoice_id   text not null,
+  invoice_number text,           -- the vendor's own number, used to catch re-keyed duplicates
   po_id        text,
   vendor_id    text,
   amount       numeric,

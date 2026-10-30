@@ -38,9 +38,10 @@ def test_normalise_clamps_and_drops_unknown_names():
 
 def test_normalise_scales_to_fit_a_small_dataset():
     plan, warnings = normalise({"pos": 100, "negatives": HARD_DEFAULTS})
-    pooled = sum(v for k, v in plan["counts"].items() if k != "ghost_vendor")
+    pooled = sum(v for k, v in plan["counts"].items() if k not in ("ghost_vendor", "employee_vendor_match"))
     pooled += sum(plan["negatives"][k] for k in ("at_limit_approvals", "within_tolerance_variance", "instalments",
-                                                 "repeat_orders", "month_end_weekend_postings"))
+                                                 "repeat_orders", "month_end_weekend_postings",
+                                                 "delegated_approvals"))
     assert pooled <= 50
     assert any("scaled" in w for w in warnings)
 

@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from app.rules.financial import RULES, run_rules  # noqa: E402
-from generate import HARD_DEFAULTS, build  # noqa: E402
+from generate import DEFAULT_COUNTS, HARD_DEFAULTS, build  # noqa: E402
 
 
 def evaluate(frames, labels) -> dict[str, dict]:
@@ -52,9 +52,12 @@ def main() -> None:
     parser.add_argument("--pos", type=int, default=600)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--hard", action="store_true", help="plant hard negatives")
+    parser.add_argument("--scale", type=int, default=1, help="multiply planted anomalies and hard negatives")
     args = parser.parse_args()
 
-    data = build(args.pos, args.seed, negatives=HARD_DEFAULTS if args.hard else None)
+    counts = {rule: n * args.scale for rule, n in DEFAULT_COUNTS.items()}
+    negatives = {kind: n * args.scale for kind, n in HARD_DEFAULTS.items()} if args.hard else None
+    data = build(args.pos, args.seed, counts=counts, negatives=negatives)
     frames, labels = data.frames, data.labels
     print(f"{'rule':<24}{'labels':>7}{'flagged':>9}{'precision':>11}{'recall':>8}")
     for rule, m in evaluate(frames, labels).items():

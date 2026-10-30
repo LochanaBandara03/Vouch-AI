@@ -44,6 +44,11 @@ GOLD = {
     "invoice_po_mismatch": "4.3",       # variance above the 5 percent tolerance
     "unrecorded_payment": "7.1",        # payment without a journal entry
     "off_hours_posting": "8.1",         # posting outside business hours
+    "split_payment": "5.2",             # no splitting to stay under an approval limit
+    "round_amount": "4.6",              # exact round-sum invoices
+    "bank_change_before_payment": "2.5",  # no payment soon after a bank detail change
+    "approval_log_mismatch": "5.7",     # approval recorded in the system log
+    "approval_after_payment": "5.6",    # approval before release
 }
 
 # Scope text an auditor might type, and the checks a careful planner should choose.
@@ -63,6 +68,10 @@ PLANNER_CASES: list[tuple[str, set[str]]] = [
     ("vendor fraud: double payments and fake vendors", {"duplicate_payment", "ghost_vendor"}),
     ("is anyone paying invoices twice", {"duplicate_payment"}),
     ("segregation of duties and approval limit problems", {"segregation_of_duties", "approval_limit_breach"}),
+    ("invoices cut into smaller payments to dodge the limit", {"split_payment"}),
+    ("payments right after a vendor changed bank details", {"bank_change_before_payment"}),
+    ("approvals that are missing from the system log or came after payment",
+     {"approval_log_mismatch", "approval_after_payment"}),
 ]
 
 REPORT_SEEDS = (1, 2, 3, 4, 5)
@@ -405,7 +414,7 @@ def print_reporter(r: dict) -> None:
 
 def print_latency(l: dict) -> None:
     print(f"\nLATENCY ({l['rows']:,} rows, {l['findings']} findings)")
-    for name, label in (("rules_all", "all 7 rules"), ("citation_per_finding", "citation, per finding"),
+    for name, label in (("rules_all", f"all {len(RULES)} rules"), ("citation_per_finding", "citation, per finding"),
                         ("planner_llm", "planner LLM call"), ("reporter_llm", "reporter LLM call")):
         m = l[name]
         print(f"{label:<24}n={m['n']:<4}p50 {ms(m['p50']):>9}  p95 {ms(m['p95']):>9}")

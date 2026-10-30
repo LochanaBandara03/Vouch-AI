@@ -21,7 +21,7 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`${garamond.variable} ${figtree.variable}`} suppressHydrationWarning>
-      <body className="min-h-screen bg-mist text-ink antialiased">{children}</body>
+      <body className="min-h-screen bg-mist text-ink antialiased" suppressHydrationWarning>{children}</body>
     </html>
   );
 }

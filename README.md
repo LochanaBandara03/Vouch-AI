@@ -65,8 +65,8 @@ High-severity findings require review. To add a rule, see
 
 ### Policy citations
 
-`policies/company_policies.md` is a procure-to-pay control policy with 40 clauses across nine
-sections. Each clause that a rule tests lists that rule on a `Rules:` line. Clauses that test
+`policies/company_policies.md` is a procure-to-pay control policy with 94 clauses across eleven
+sections, about 4,300 words. 57 of the clauses are tied to a rule. Each clause that a rule tests lists that rule on a `Rules:` line. Clauses that test
 nothing, such as roles and records retention, are kept for reference and not cited.
 
 Policy embeddings are stored in a Chroma index at `backend/data/chroma`, scoped by organisation.

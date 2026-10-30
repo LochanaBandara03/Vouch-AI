@@ -36,7 +36,8 @@ from generate import DEFAULT_COUNTS, HARD_DEFAULTS, NEGATIVE_KINDS, Dataset, bui
 log = logging.getLogger(__name__)
 
 POOL_NEGATIVES = ("at_limit_approvals", "within_tolerance_variance", "instalments",
-                  "repeat_orders", "month_end_weekend_postings")
+                  "repeat_orders", "month_end_weekend_postings", "delegated_approvals")
+NOT_POOLED = ("ghost_vendor", "employee_vendor_match")  # anomalies that build their own records
 NEGATIVE_CAPS = {"recurring_rent": 12, "late_evening_logins": 200}
 ID_PATTERN = re.compile(r"\b(?:PAY|INV|PO|JE|LOG)\d")
 
@@ -60,6 +61,8 @@ When the user asks for realistic or hard data, use these defaults: {HARD_DEFAULT
 - at_limit_approvals: an amount exactly equal to the approver's limit.
 - recurring_rent: identical monthly payments, at most 12.
 - late_evening_logins: noise in the audit logs.
+- delegated_approvals: payments whose approval the log shows under a delegate, with the delegation stated.
+- legitimate_bank_changes: vendor bank changes with no payment in the next 3 days.
 
 pos: number of purchase orders, 100 to 5000, default 600."""
 
@@ -125,7 +128,7 @@ def normalise(spec: dict) -> tuple[dict, list[str]]:
             warnings.append(f"ignored unknown hard negative {name!r}")
 
     # Anomalies and most negatives each use up a different clean payment.
-    drawn = [(counts, k) for k in counts if k != "ghost_vendor"] + [(negatives, k) for k in POOL_NEGATIVES]
+    drawn = [(counts, k) for k in counts if k not in NOT_POOLED] + [(negatives, k) for k in POOL_NEGATIVES]
     total = sum(group[k] for group, k in drawn)
     budget = pos // 2
     if total > budget:

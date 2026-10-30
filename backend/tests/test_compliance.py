@@ -28,10 +28,10 @@ def finding(rule_id, explanation="x"):
 def test_policy_parses_every_clause_in_order():
     policy = parse_policy(POLICY_PATH.read_text(encoding="utf-8"))
     numbers = [c.clause for c in policy]
-    assert len(numbers) == 40
-    assert numbers[0] == "1.1" and numbers[-1] == "9.4"
+    assert len(numbers) == len(set(numbers)) >= 80
+    assert numbers[0] == "1.1" and numbers[-1] == "11.6"
     assert next(c for c in policy if c.clause == "2.1").rules == ("ghost_vendor",)
-    assert "5 percent" in next(c for c in policy if c.clause == "4.2").text
+    assert "5 percent" in next(c for c in policy if c.clause == "4.3").text
 
 
 def test_every_rule_has_a_clause_and_every_clause_names_a_real_rule():
@@ -42,16 +42,16 @@ def test_every_rule_has_a_clause_and_every_clause_names_a_real_rule():
 
 def test_fallback_cites_the_rules_first_clauses_without_an_index():
     assert citations_for(finding("duplicate_payment"), None, "o1", None, load_policy()) == [
-        {"clause": "4.4", "title": "Invoice numbers", "score": None},
-        {"clause": "6.1", "title": "Duplicate check", "score": None},
+        {"clause": "4.7", "title": "Invoice numbers", "score": None},
+        {"clause": "4.8", "title": "Re-keyed invoice numbers", "score": None},
     ]
 
 
 def test_nearest_clauses_are_used_when_the_index_has_them():
-    hits = [{"clause": "5.5", "title": "Creator and approver are different people", "score": 0.81234}]
+    hits = [{"clause": "5.10", "title": "Creator and approver are different people", "score": 0.81234}]
     index = FakeIndex(hits)
     cites = citations_for(finding("segregation_of_duties"), index, "o1", FakeEmbedder([0.1]), load_policy())
-    assert cites == [{"clause": "5.5", "title": "Creator and approver are different people", "score": 0.812}]
+    assert cites == [{"clause": "5.10", "title": "Creator and approver are different people", "score": 0.812}]
     assert index.calls == [("o1", "segregation_of_duties", 2)]
 
 
@@ -64,7 +64,7 @@ def test_empty_index_or_failing_search_falls_back_to_declared_clauses():
     broken = citations_for(finding("approval_limit_breach"), Broken(), "o1", FakeEmbedder([0.1]), load_policy())
     assert empty == broken == [
         {"clause": "5.1", "title": "Approval limits", "score": None},
-        {"clause": "5.2", "title": "No splitting", "score": None},
+        {"clause": "5.2", "title": "Approval within the limit", "score": None},
     ]
 
 
@@ -85,10 +85,14 @@ def test_policy_index_returns_only_the_rule_and_org_asked_for(tmp_path):
     index.replace("o1", "policy", clauses, vectors)
     index.replace("o2", "policy", clauses, vectors)
 
-    hits = index.nearest("o1", "approval_limit_breach", [1.0, 0.0], 3)
-    assert {h["clause"] for h in hits} == {"5.1", "5.2", "5.3"}
+    def declared(rule):
+        return {c.clause for c in clauses if rule in c.rules}
+
+    hits = index.nearest("o1", "approval_limit_breach", [1.0, 0.0], 50)
+    assert {h["clause"] for h in hits} == declared("approval_limit_breach")
     assert hits[0]["score"] > 0.99
-    assert {h["clause"] for h in index.nearest("o1", "ghost_vendor", [1.0, 0.0], 5)} == {"2.1", "2.2", "2.3", "3.1"}
+    assert {h["clause"] for h in index.nearest("o1", "ghost_vendor", [1.0, 0.0], 50)} == declared("ghost_vendor")
+    assert index.nearest("o3", "ghost_vendor", [1.0, 0.0], 5) == []
 
 
 def test_policy_index_replace_does_not_duplicate_clauses(tmp_path):
