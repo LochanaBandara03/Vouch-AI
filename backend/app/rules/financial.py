@@ -7,6 +7,7 @@ template in agents/explain.py.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Callable
@@ -37,20 +38,70 @@ def _finding(rule_id: str, severity: str, record_type: str, record_id: str, evid
     }
 
 
+def _invoice_key(number) -> str:
+    """A vendor's invoice number with the usual re-keying tricks removed: case, separators, leading zeros."""
+    if number is None or pd.isna(number):
+        return ""
+    return re.sub(r"[^A-Z0-9]", "", str(number).upper()).lstrip("0")
+
+
+# When one payment matches several ways, the strongest match is the one reported.
+DUPLICATE_MATCHES = ("same_invoice", "rekeyed_invoice", "same_amount")
+INSTALMENT_TOLERANCE = 0.01   # instalments rounded to cents may differ from the invoice by a cent
+REKEY_TOLERANCE = 0.01        # re-keyed invoices must be within 1% of each other
+
+
 def duplicate_payment(f: Frames) -> list[Finding]:
-    out = []
-    payments = f["payments"].sort_values("paid_at")
-    for (vendor, amount), group in payments.groupby(["vendor_id", "amount"]):
+    """Three ways to pay twice, recorded in evidence.match:
+    same_invoice    payments on one invoice add up to more than the invoice, whatever the gap
+    rekeyed_invoice the same vendor's invoice entered again with a varied number (zeros, dashes, case)
+    same_amount     the same vendor and amount within 7 days, on different invoices"""
+    payments = f["payments"].sort_values(["paid_at", "payment_id"])
+    invoices = f.get("invoices")
+    found: dict[str, tuple[int, Finding]] = {}
+
+    def add(match: str, prev: dict, cur: dict, **extra) -> None:
+        rank = DUPLICATE_MATCHES.index(match)
+        if cur["payment_id"] in found and found[cur["payment_id"]][0] <= rank:
+            return
+        gap = cur["paid_at"] - prev["paid_at"]
+        found[cur["payment_id"]] = (rank, _finding("duplicate_payment", "high", "payment", cur["payment_id"], _evidence(
+            payment_id=cur["payment_id"], original_payment_id=prev["payment_id"], vendor_id=cur["vendor_id"],
+            amount=cur["amount"], paid_at=cur["paid_at"], original_paid_at=prev["paid_at"],
+            days_apart=round(gap.total_seconds() / 86400, 1), match=match, **extra)))
+
+    for (_vendor, _amount), group in payments.groupby(["vendor_id", "amount"]):
         rows = group.to_dict("records")
         for prev, cur in zip(rows, rows[1:]):
-            gap = cur["paid_at"] - prev["paid_at"]
-            if gap <= DUPLICATE_WINDOW:
-                out.append(_finding("duplicate_payment", "high", "payment", cur["payment_id"], _evidence(
-                    payment_id=cur["payment_id"], original_payment_id=prev["payment_id"],
-                    vendor_id=vendor, amount=amount, paid_at=cur["paid_at"],
-                    original_paid_at=prev["paid_at"], days_apart=round(gap.total_seconds() / 86400, 1),
-                )))
-    return out
+            if cur["paid_at"] - prev["paid_at"] <= DUPLICATE_WINDOW:
+                add("same_amount", prev, cur)
+
+    if invoices is not None and len(invoices):
+        billed = invoices.set_index("invoice_id")["amount"]
+        for invoice, group in payments.dropna(subset=["invoice_id"]).groupby("invoice_id"):
+            if invoice not in billed.index:
+                continue
+            rows = group.to_dict("records")
+            paid = rows[0]["amount"]
+            for cur in rows[1:]:
+                paid += cur["amount"]
+                if paid > billed[invoice] + INSTALMENT_TOLERANCE:
+                    add("same_invoice", rows[0], cur, invoice_id=invoice)
+
+        if "invoice_number" in invoices:
+            keyed = invoices.assign(key=invoices["invoice_number"].map(_invoice_key))
+            first = {r["invoice_id"]: r for r in payments.dropna(subset=["invoice_id"])
+                     .drop_duplicates("invoice_id").to_dict("records")}
+            for (_vendor, _key), group in keyed[keyed["key"] != ""].groupby(["vendor_id", "key"]):
+                amounts = group.set_index("invoice_id")["amount"]
+                ordered = sorted((i for i in amounts.index if i in first), key=lambda i: (first[i]["paid_at"], i))
+                for n, cur in enumerate(ordered):
+                    for prev in ordered[:n]:
+                        if abs(amounts[cur] - amounts[prev]) <= REKEY_TOLERANCE * max(amounts[cur], amounts[prev]):
+                            add("rekeyed_invoice", first[prev], first[cur], invoice_id=cur, original_invoice_id=prev)
+                            break
+
+    return [found[pid][1] for pid in payments["payment_id"] if pid in found]
 
 
 def segregation_of_duties(f: Frames) -> list[Finding]:
@@ -240,7 +291,9 @@ class Rule:
 
 
 RULES: dict[str, Rule] = {r.id: r for r in [
-    Rule("duplicate_payment", "Same vendor and amount paid within 7 days", "high", duplicate_payment),
+    Rule("duplicate_payment",
+         "Same vendor and amount paid within 7 days, an invoice paid more than once, or one re-keyed under a varied number",
+         "high", duplicate_payment),
     Rule("segregation_of_duties", "Payment created and approved by the same person", "high", segregation_of_duties),
     Rule("approval_limit_breach", "Payment above the approver's approval limit", "high", approval_limit_breach),
     Rule("ghost_vendor", "Payment to a vendor with no purchase orders", "high", ghost_vendor),

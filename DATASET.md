@@ -100,7 +100,10 @@ by the upload endpoint.
 
 ## Scaling
 
-`--pos 5000` gives about 40,000 rows. `--seed` changes everything. To make the
+`--pos 5000` gives about 40,000 rows. `--seed` changes everything. The number of planted anomalies
+and hard negatives is fixed, so a larger `--pos` dilutes them. Add `--scale N` to multiply them too
+and keep their density: `--pos 6000 --scale 10 --hard` is ten times the 600-PO baseline (37,811 rows,
+840 labels). `evaluate.py` takes the same flags. To make the
 task harder, add anomaly types to `generate.py`, register a rule in
 `backend/app/rules/financial.py`, and re-run `evaluate.py`.
 

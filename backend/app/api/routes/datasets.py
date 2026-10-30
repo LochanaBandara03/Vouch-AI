@@ -7,7 +7,7 @@ from psycopg_pool import ConnectionPool
 
 from app.core.db import get_pool
 from app.core.security import CurrentUser, get_any_user, get_current_user, require_role
-from app.services.tables import TABLES
+from app.services.tables import OPTIONAL_COLUMNS, TABLES
 
 router = APIRouter(tags=["datasets"])
 
@@ -30,10 +30,11 @@ def list_datasets(user: CurrentUser = Depends(get_current_user), pool: Connectio
 def _parse(table: str, raw: bytes) -> list[list]:
     columns = list(TABLES[table])
     reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
-    missing = [c for c in columns if c not in (reader.fieldnames or [])]
+    present = reader.fieldnames or []
+    missing = [c for c in columns if c not in present and c not in OPTIONAL_COLUMNS.get(table, ())]
     if missing:
         raise HTTPException(422, f"{table}.csv is missing columns: {', '.join(missing)}")
-    return [[(row[c] if row[c] != "" else None) for c in columns] for row in reader]
+    return [[(row.get(c) or None) for c in columns] for row in reader]
 
 
 @router.post("/datasets", status_code=201)

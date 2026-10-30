@@ -2,6 +2,7 @@
 
     python generate.py --pos 600 --seed 42 --out out/
     python generate.py --pos 600 --seed 42 --hard --out out/    # adds hard negatives
+    python generate.py --pos 6000 --scale 10 --hard --out out_10x/    # 10x the data and 10x the anomalies
 
 Writes one CSV per table plus two private files that are never uploaded:
 labels.csv (the real anomalies) and negatives.csv (legitimate records that look suspicious).
@@ -134,6 +135,10 @@ def build(pos: int = 600, seed: int = 42, counts: dict[str, int] | None = None,
 
     purchase_orders, invoices, payments, journal = [], [], [], []
 
+    def invoice_number() -> str:
+        """The vendor's own invoice number: zero-padded, so a re-keyed copy can drop or add zeros."""
+        return f"{rng.randint(100, 9999):06d}"
+
     def add_journal(pay: dict) -> None:
         journal.append({"entry_id": f"JE{len(journal) + 1:05d}", "payment_id": pay["payment_id"],
                         "account": "AP-2000", "debit": pay["amount"], "credit": 0.0,
@@ -151,8 +156,8 @@ def build(pos: int = 600, seed: int = 42, counts: dict[str, int] | None = None,
         paid_at = _business_time(rng, invoice_date + timedelta(days=rng.randint(10, 30)))
         purchase_orders.append({"po_id": po_id, "vendor_id": vendor, "created_by": creator,
                                 "amount": amount, "created_at": created_at})
-        invoices.append({"invoice_id": inv_id, "po_id": po_id, "vendor_id": vendor,
-                         "amount": amount, "invoice_date": invoice_date.date()})
+        invoices.append({"invoice_id": inv_id, "invoice_number": invoice_number(), "po_id": po_id,
+                         "vendor_id": vendor, "amount": amount, "invoice_date": invoice_date.date()})
         payments.append({"payment_id": pay_id, "invoice_id": inv_id, "vendor_id": vendor,
                          "amount": amount, "paid_at": paid_at, "created_by": creator,
                          "approved_by": approver_for(amount, creator)})
@@ -165,13 +170,13 @@ def build(pos: int = 600, seed: int = 42, counts: dict[str, int] | None = None,
     def new_chain(vendor: str, amount: float, creator: str, paid_at: datetime) -> dict:
         """A complete, legitimate PO -> invoice -> payment -> journal chain."""
         n = len(purchase_orders) + 1
-        po_id, inv_id = f"PO{n:05d}", f"INV{n:05d}"
+        po_id, inv_id = f"PO{n:05d}", f"INV{len(invoices) + 1:05d}"
         created_at = _business_time(rng, paid_at - timedelta(days=rng.randint(30, 45)))
         invoice_date = created_at + timedelta(days=rng.randint(3, 20))
         purchase_orders.append({"po_id": po_id, "vendor_id": vendor, "created_by": creator,
                                 "amount": amount, "created_at": created_at})
-        invoices.append({"invoice_id": inv_id, "po_id": po_id, "vendor_id": vendor,
-                         "amount": amount, "invoice_date": invoice_date.date()})
+        invoices.append({"invoice_id": inv_id, "invoice_number": invoice_number(), "po_id": po_id,
+                         "vendor_id": vendor, "amount": amount, "invoice_date": invoice_date.date()})
         pay = {"payment_id": f"PAY{len(payments) + 1:05d}", "invoice_id": inv_id, "vendor_id": vendor,
                "amount": amount, "paid_at": paid_at, "created_by": creator,
                "approved_by": approver_for(amount, creator)}
@@ -221,15 +226,33 @@ def build(pos: int = 600, seed: int = 42, counts: dict[str, int] | None = None,
     repeat = take(neg["repeat_orders"])
     weekend = take(neg["month_end_weekend_postings"])
 
-    for p in dup:
-        while True:  # stay inside the rule's window even after skipping a weekend
-            paid_at = _business_time(rng, p["paid_at"] + timedelta(days=rng.randint(1, 5)))
-            if paid_at - p["paid_at"] <= timedelta(days=DUPLICATE_WINDOW_DAYS - 0.5):
-                break
+    # Duplicate mix: a copy within days, the same invoice keyed again under a varied number, and the
+    # same invoice paid again over a week later (outside the 7-day window).
+    for n, p in enumerate(dup):
+        kind = ("same", "same", "rekeyed", "late")[n % 4]
+        if kind == "late":
+            paid_at = _business_time(rng, p["paid_at"] + timedelta(days=rng.randint(9, 12)))
+        elif kind == "rekeyed":
+            paid_at = _business_time(rng, p["paid_at"] + timedelta(days=rng.randint(8, 25)))
+        else:
+            while True:  # stay inside the rule's window even after skipping a weekend
+                paid_at = _business_time(rng, p["paid_at"] + timedelta(days=rng.randint(1, 5)))
+                if paid_at - p["paid_at"] <= timedelta(days=DUPLICATE_WINDOW_DAYS - 0.5):
+                    break
         new = {**p, "payment_id": f"PAY{len(payments) + 1:05d}", "paid_at": paid_at}
+        if kind == "rekeyed":
+            original = invoices[inv_idx[p["invoice_id"]]]
+            number = original["invoice_number"]
+            varied = rng.choice([str(int(number)), f"0{number}", f"{number[:3]}-{number[3:]}"])
+            invoices.append({**original, "invoice_id": f"INV{len(invoices) + 1:05d}", "invoice_number": varied,
+                             "invoice_date": (paid_at - timedelta(days=rng.randint(1, 5))).date()})
+            new["invoice_id"] = invoices[-1]["invoice_id"]
+            note = "invoice keyed again under a varied number"
+        else:
+            note = "copy of an earlier payment" if kind == "same" else "same invoice paid again over a week later"
         payments.append(new)
         add_journal(new)
-        label("duplicate_payment", "payment", new["payment_id"], "copy of an earlier payment")
+        label("duplicate_payment", "payment", new["payment_id"], note)
 
     for p in mismatch:
         factor = 1 + rng.uniform(0.12, 0.40)
@@ -514,10 +537,14 @@ def main() -> None:
     parser.add_argument("--pos", type=int, default=600)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--hard", action="store_true", help="plant hard negatives")
+    parser.add_argument("--scale", type=int, default=1,
+                        help="multiply the planted anomalies and hard negatives, to keep their density when --pos grows")
     parser.add_argument("--out", default="out")
     args = parser.parse_args()
 
-    data = build(args.pos, args.seed, negatives=HARD_DEFAULTS if args.hard else None)
+    counts = {rule: n * args.scale for rule, n in DEFAULT_COUNTS.items()}
+    negatives = {kind: n * args.scale for kind, n in HARD_DEFAULTS.items()} if args.hard else None
+    data = build(args.pos, args.seed, counts=counts, negatives=negatives)
     write(data, Path(args.out))
     rows = sum(len(d) for d in data.frames.values())
     print(f"wrote {rows} rows, {len(data.labels)} labels and {len(data.negatives)} negatives to {args.out}/")

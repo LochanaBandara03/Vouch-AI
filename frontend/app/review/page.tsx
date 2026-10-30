@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { SeverityBadge } from "@/components/Badges";
+import ConfirmDialog from "@/components/ConfirmDialog";
 import { Kpi, KpiGrid } from "@/components/KpiGrid";
 import PolicyRefs from "@/components/PolicyRefs";
 import ReviewReport from "@/components/ReviewReport";
@@ -30,6 +31,7 @@ function Queue() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [bulk, setBulk] = useState<{ decision: "approved" | "rejected"; count: number } | null>(null);
 
   const load = useCallback(async () => {
     const [queue, s] = await Promise.all([api.reviewQueue(), api.reviewSummary()]);
@@ -50,8 +52,7 @@ function Queue() {
   }
 
   async function decideAll(decision: "approved" | "rejected") {
-    const verb = decision === "approved" ? "confirm" : "reject";
-    if (!window.confirm(`${verb[0].toUpperCase()}${verb.slice(1)} all ${items?.length ?? 0} pending findings?`)) return;
+    setBulk(null);
     setError(null);
     setNotice(null);
     try {
@@ -68,12 +69,20 @@ function Queue() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-4xl">Review queue</h1>
         <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => decideAll("approved")} disabled={none}
+          <button type="button" onClick={() => setBulk({ decision: "approved", count: items?.length ?? 0 })} disabled={none}
             className="rounded-full bg-ink px-5 py-2 text-sm text-mist hover:bg-ink/85 disabled:opacity-40">Confirm all</button>
-          <button type="button" onClick={() => decideAll("rejected")} disabled={none}
+          <button type="button" onClick={() => setBulk({ decision: "rejected", count: items?.length ?? 0 })} disabled={none}
             className="rounded-full border border-ink/25 px-5 py-2 text-sm text-ink hover:bg-sage-soft disabled:opacity-40">Reject all</button>
         </div>
       </div>
+      <ConfirmDialog
+        open={bulk !== null}
+        title={bulk?.decision === "approved" ? "Confirm all findings?" : "Reject all findings?"}
+        message={`This will ${bulk?.decision === "approved" ? "confirm" : "reject"} all ${bulk?.count ?? 0} pending findings.`}
+        confirmLabel={bulk?.decision === "approved" ? "Confirm all" : "Reject all"}
+        onConfirm={() => { if (bulk) decideAll(bulk.decision); }}
+        onCancel={() => setBulk(null)}
+      />
       {error && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900">{error}</p>}
       {notice && <p role="status" className="rounded-xl bg-sage-soft p-3 text-sm text-ink">{notice}</p>}
 

@@ -1,9 +1,19 @@
 """Plain-English explanation for each finding, built from its evidence."""
 
 TEMPLATES = {
-    "duplicate_payment": (
-        "Payment {payment_id} to vendor {vendor_id} for {amount:,.2f} was made {days_apart} days after "
-        "{original_payment_id} for the same amount. It may be a duplicate."),
+    "duplicate_payment": {
+        "same_amount": (
+            "Payment {payment_id} to vendor {vendor_id} for {amount:,.2f} was made {days_apart} days after "
+            "{original_payment_id} for the same amount. It may be a duplicate."),
+        "same_invoice": (
+            "Payment {payment_id} ({amount:,.2f}) is a further payment against invoice {invoice_id}, already "
+            "paid by {original_payment_id} {days_apart} days earlier. The invoice has now been paid more than "
+            "its amount."),
+        "rekeyed_invoice": (
+            "Payment {payment_id} ({amount:,.2f}) pays invoice {invoice_id}, whose number matches invoice "
+            "{original_invoice_id}, already paid by {original_payment_id}. It looks like the same invoice "
+            "entered again under a varied number."),
+    },
     "segregation_of_duties": (
         "Payment {payment_id} ({amount:,.2f}) was created and approved by the same person, {created_by}."),
     "approval_limit_breach": (
@@ -40,6 +50,8 @@ def explain(finding: dict) -> str:
     template = TEMPLATES.get(finding["rule_id"])
     if template is None:
         return f"{finding['rule_id']} flagged {finding['record_type']} {finding['record_id']}."
+    if isinstance(template, dict):  # one template per way the rule can match
+        template = template.get(finding["evidence"].get("match")) or next(iter(template.values()))
     try:
         return template.format(**finding["evidence"])
     except (KeyError, ValueError):
