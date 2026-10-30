@@ -2,7 +2,7 @@
 
 TABLES: dict[str, dict[str, str]] = {
     "employees": {"employee_id": "text", "name": "text", "department": "text", "role": "text",
-                  "approval_limit": "num"},
+                  "approval_limit": "num", "bank_account": "text"},
     "vendors": {"vendor_id": "text", "name": "text", "country": "text", "bank_account": "text",
                 "created_at": "ts"},
     "purchase_orders": {"po_id": "text", "vendor_id": "text", "created_by": "text", "amount": "num",
@@ -18,7 +18,7 @@ TABLES: dict[str, dict[str, str]] = {
 }
 
 # Columns an upload may leave out. They are stored as null, and the rules that need them stay quiet.
-OPTIONAL_COLUMNS: dict[str, set[str]] = {"invoices": {"invoice_number"}}
+OPTIONAL_COLUMNS: dict[str, set[str]] = {"invoices": {"invoice_number"}, "employees": {"bank_account"}}
 
 # Tables every audit needs; audit_logs is optional.
 REQUIRED = [t for t in TABLES if t != "audit_logs"]

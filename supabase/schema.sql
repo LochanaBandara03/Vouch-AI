@@ -79,6 +79,7 @@ create table employees (
   department     text,
   role           text,
   approval_limit numeric,
+  bank_account   text,
   primary key (dataset_id, employee_id)
 );
 

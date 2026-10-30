@@ -282,6 +282,35 @@ def approval_after_payment(f: Frames) -> list[Finding]:
     ]
 
 
+def _account(value) -> str:
+    """A bank account with case, spaces and separators removed; empty when missing."""
+    if value is None or pd.isna(value):
+        return ""
+    return re.sub(r"[^A-Z0-9]", "", str(value).upper())
+
+
+def employee_vendor_match(f: Frames) -> list[Finding]:
+    """A paid vendor whose bank account is also an employee's. One finding per vendor."""
+    employees, vendors = f["employees"], f.get("vendors")
+    if vendors is None or "bank_account" not in employees or "bank_account" not in vendors:
+        return []
+    staff: dict[str, list[str]] = {}
+    for r in employees.itertuples():
+        if key := _account(r.bank_account):
+            staff.setdefault(key, []).append(r.employee_id)
+    paid = {v: g for v, g in f["payments"].sort_values(["paid_at", "payment_id"]).groupby("vendor_id")}
+    out = []
+    for r in vendors.sort_values("vendor_id").itertuples():
+        key = _account(r.bank_account)
+        if key not in staff or r.vendor_id not in paid:
+            continue
+        p = paid[r.vendor_id]
+        out.append(_finding("employee_vendor_match", "high", "vendor", r.vendor_id, _evidence(
+            vendor_id=r.vendor_id, employee_id=staff[key][0], employee_ids=staff[key], account_ending=key[-4:],
+            payment_ids=p["payment_id"].tolist(), payment_count=len(p), total_paid=round(p["amount"].sum(), 2))))
+    return out
+
+
 @dataclass(frozen=True)
 class Rule:
     id: str
@@ -308,6 +337,7 @@ RULES: dict[str, Rule] = {r.id: r for r in [
     Rule("approval_log_mismatch", "Payment approval missing from the system log or logged under someone else",
          "medium", approval_log_mismatch),
     Rule("approval_after_payment", "Payment approval logged after the payment was made", "medium", approval_after_payment),
+    Rule("employee_vendor_match", "Paid vendor whose bank account is also an employee's", "high", employee_vendor_match),
 ]}
 
 

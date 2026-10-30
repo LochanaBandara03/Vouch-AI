@@ -43,6 +43,9 @@ TEMPLATES = {
     "approval_after_payment": (
         "Payment {payment_id} ({amount:,.2f}) was paid on {paid_at} but its approval was logged "
         "{days_late} days later, on {approved_at}."),
+    "employee_vendor_match": (
+        "Vendor {vendor_id} is paid into a bank account ending {account_ending}, which is also the account of "
+        "employee {employee_id}. The vendor received {payment_count} payments totalling {total_paid:,.2f}."),
 }
 
 

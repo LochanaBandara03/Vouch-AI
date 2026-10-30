@@ -123,10 +123,14 @@ Rules: bank_change_before_payment
 Purchasing reviews the vendor master every month. The review covers new vendors, vendors with changed bank
 details, inactive vendors and vendors that share a bank account or an address with another vendor or with
 an employee. Findings are recorded and followed up.
+Rules: employee_vendor_match
 
 ### 2.13 Conflicts of interest
 An employee declares any financial interest in, or family relationship with, a vendor before taking part in
-choosing, approving or paying it. A declared interest keeps the employee out of those decisions.
+choosing, approving or paying it. A declared interest keeps the employee out of those decisions. A vendor
+whose bank account is also an employee's is blocked, and its payments are reported to the Finance Controller
+as a possible conflict of interest or fictitious vendor until the link is explained in writing.
+Rules: employee_vendor_match
 
 ## 3. Purchase orders
 

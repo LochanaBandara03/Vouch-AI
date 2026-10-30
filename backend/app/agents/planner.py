@@ -32,6 +32,7 @@ Areas and their checks:
 - payments soon after a vendor's bank details changed: bank_change_before_payment
 - approvals missing from the system log or logged under another person: approval_log_mismatch
 - approvals recorded after the payment was made: approval_after_payment
+- vendors paid into an employee's bank account, conflicts of interest: employee_vendor_match
 
 The reason is one plain sentence an auditor can read, naming the scope and the checks chosen."""
 

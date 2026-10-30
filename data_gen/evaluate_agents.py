@@ -49,6 +49,7 @@ GOLD = {
     "bank_change_before_payment": "2.5",  # no payment soon after a bank detail change
     "approval_log_mismatch": "5.7",     # approval recorded in the system log
     "approval_after_payment": "5.6",    # approval before release
+    "employee_vendor_match": "2.13",    # conflicts of interest: vendor shares an employee's account
 }
 
 # Scope text an auditor might type, and the checks a careful planner should choose.
@@ -72,6 +73,7 @@ PLANNER_CASES: list[tuple[str, set[str]]] = [
     ("payments right after a vendor changed bank details", {"bank_change_before_payment"}),
     ("approvals that are missing from the system log or came after payment",
      {"approval_log_mismatch", "approval_after_payment"}),
+    ("vendors paid into an employee's own bank account", {"employee_vendor_match"}),
 ]
 
 REPORT_SEEDS = (1, 2, 3, 4, 5)

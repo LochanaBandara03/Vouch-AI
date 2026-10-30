@@ -37,6 +37,7 @@ DEFAULT_COUNTS = {
     "bank_change_before_payment": 6,
     "approval_log_mismatch": 10,
     "approval_after_payment": 6,
+    "employee_vendor_match": 3,
 }
 
 # Legitimate records that stress the rules. Planted only when asked for (see HARD_DEFAULTS).
@@ -68,7 +69,7 @@ RECORD_TYPES = {
     "off_hours_posting": "journal_entry", "unrecorded_payment": "payment",
     "ghost_vendor": "payment", "split_payment": "payment", "round_amount": "payment",
     "bank_change_before_payment": "payment", "approval_log_mismatch": "payment",
-    "approval_after_payment": "payment",
+    "approval_after_payment": "payment", "employee_vendor_match": "vendor",
 }
 
 
@@ -395,6 +396,19 @@ def build(pos: int = 600, seed: int = 42, counts: dict[str, int] | None = None,
         payments.append(pay)
         add_journal(pay)
         label("ghost_vendor", "payment", pay["payment_id"], "vendor has no purchase orders")
+
+    # Drawn late so every record built above stays as it was. Each planted vendor has its own PO chain.
+    for e in employees:
+        e["bank_account"] = f"{rng.randint(10**9, 10**10 - 1)}"
+    for _ in range(counts["employee_vendor_match"]):
+        n = len(vendors) + 1
+        vendors.append({"vendor_id": f"V{n:03d}", "name": f"Vendor {n} Ltd", "country": rng.choice(COUNTRIES),
+                        "bank_account": rng.choice(employees)["bank_account"],
+                        "created_at": datetime(YEAR - 1, rng.randint(1, 12), rng.randint(1, 28))})
+        for _pay in range(rng.randint(1, 3)):
+            new_chain(vendors[-1]["vendor_id"], _amount(rng), rng.choice(creators),
+                      _business_time(rng, datetime(YEAR, rng.randint(2, 11), rng.randint(1, 28))))
+        label("employee_vendor_match", "vendor", vendors[-1]["vendor_id"], "vendor paid into an employee's bank account")
 
     # Log-based anomalies and negatives are drawn last, once every payment exists, so a planted
     # bank change cannot be followed by an unplanned payment to the same vendor.

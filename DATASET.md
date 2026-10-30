@@ -23,7 +23,7 @@ seed 42): about 13,500 rows across seven tables.
 
 | File | Rows | Columns |
 |---|---|---|
-| employees | 25 | employee_id, name, department, role, approval_limit |
+| employees | 25 | employee_id, name, department, role, approval_limit, bank_account |
 | vendors | 65 | vendor_id, name, country, bank_account, created_at |
 | purchase_orders | ~1,530 | po_id, vendor_id, created_by, amount, created_at |
 | invoices | ~1,535 | invoice_id, po_id, vendor_id, amount, invoice_date |
@@ -52,6 +52,7 @@ seed 42): about 13,500 rows across seven tables.
 | bank_change_before_payment | 10 | 6 planted bank changes, plus other payments to the same vendor that fall in the 3-day window |
 | approval_log_mismatch | 10 | 5 approvals missing from the log, 5 where the log shows someone else |
 | approval_after_payment | 6 | approval logged 1-5 days after payment |
+| employee_vendor_match | 3 | new vendor, paid 1-3 times on its own POs, whose bank account is an employee's |
 
 ## Hard negatives (legitimate, not labelled)
 
