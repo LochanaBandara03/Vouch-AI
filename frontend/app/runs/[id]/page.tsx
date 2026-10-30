@@ -11,8 +11,7 @@ import Shell, { useMe } from "@/components/Shell";
 import { api, Finding, Run } from "@/lib/api";
 import { supabase } from "@/lib/supabase";
 
-// Statuses where the agents are working. Realtime can miss an update, so the page polls these.
-const RUNNING = ["queued", "planning", "detecting", "resuming", "reporting"];
+// Realtime can miss an update, so the page polls while the agents are working.
 const POLL_MS = 3000;
 
 function RunDetail() {
@@ -41,12 +40,12 @@ function RunDetail() {
     return () => { supabase.removeChannel(channel); };
   }, [id, load]);
 
-  const status = run?.status;
+  const active = run?.active;
   useEffect(() => {
-    if (!status || !RUNNING.includes(status)) return;
+    if (!active) return;
     const timer = setInterval(() => { load().catch(() => {}); }, POLL_MS);
     return () => clearInterval(timer);
-  }, [status, load]);
+  }, [active, load]);
 
   const backLink = (
     <Link href="/audits" className="text-sm text-muted underline underline-offset-2 hover:text-ink">

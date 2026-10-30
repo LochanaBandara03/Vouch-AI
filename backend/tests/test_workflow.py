@@ -11,18 +11,20 @@ from generate import generate  # noqa: E402
 
 from app.agents.graph import build_graph  # noqa: E402
 from app.rules.financial import RULES  # noqa: E402
+from app.services.lifecycle import check_transition  # noqa: E402
 from app.services.store import status_for, summarize  # noqa: E402
 
 
 class FakeStore:
     def __init__(self, frames):
         self.frames = frames
-        self.status = None
+        self.status = "queued"
         self.findings: list[dict] = []
         self.steps: list[tuple[str, str]] = []
         self.report = None
 
     def set_status(self, run_id, status, step=None):
+        check_transition(self.status, status)
         self.status = status
 
     def add_step(self, run_id, org_id, agent, action, detail=None):
@@ -44,10 +46,8 @@ class FakeStore:
         return self.findings[:n]
 
     def complete(self, run_id, summary, report):
+        check_transition(self.status, "completed")
         self.status, self.report = "completed", report
-
-    def fail(self, run_id, error):
-        self.status = "failed"
 
     def findings_for_run(self, run_id):
         return [{"id": f["id"], "rule_id": f["rule_id"], "explanation": f.get("explanation")} for f in self.findings]
@@ -81,6 +81,7 @@ def test_pauses_for_review_then_completes(setup):
     for f in pending[2:]:
         f["status"] = "approved"
 
+    store.set_status("r1", "resuming")  # what the resume route's claim does before the graph runs
     graph.invoke(Command(resume={"reviewed": True}), config)
 
     assert graph.get_state(config).next == ()

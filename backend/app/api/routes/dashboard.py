@@ -3,17 +3,17 @@ from psycopg_pool import ConnectionPool
 
 from app.core.db import get_pool
 from app.core.security import CurrentUser, get_current_user
+from app.services.lifecycle import COUNTED_STATUSES
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
 SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
 
 # Findings are counted from the latest run per dataset, so re-running an audit replaces the
-# earlier numbers instead of adding to them. Only statuses that already hold findings count,
-# so a run that has just started does not blank the dashboard.
+# earlier numbers instead of adding to them. Runs that have not reached review yet are left out.
 LATEST_RUNS = """
     select distinct on (dataset_id) id, dataset_id from audit_runs
-    where org_id = %s and status in ('awaiting_review', 'resuming', 'reporting', 'completed')
+    where org_id = %s and status = any(%s)
     order by dataset_id, created_at desc
 """
 
@@ -21,6 +21,7 @@ LATEST_RUNS = """
 @router.get("/audits")
 def audits_summary(user: CurrentUser = Depends(get_current_user), pool: ConnectionPool = Depends(get_pool)):
     org = user.org_id
+    counted = list(COUNTED_STATUSES)
     with pool.connection() as conn:
         runs = conn.execute(
             "select count(*) filter (where created_at >= date_trunc('month', now())) as this_month, "
@@ -34,8 +35,8 @@ def audits_summary(user: CurrentUser = Depends(get_current_user), pool: Connecti
             "as amount "
             "from findings f join latest l on l.id = f.run_id "
             "where f.org_id = %s and f.status <> 'rejected' group by f.rule_id, f.severity",
-            (org, org)).fetchall()
-        datasets = conn.execute(f"select count(*) as n from ({LATEST_RUNS}) latest", (org,)).fetchone()["n"]
+            (org, counted, org)).fetchall()
+        datasets = conn.execute(f"select count(*) as n from ({LATEST_RUNS}) latest", (org, counted)).fetchone()["n"]
         pending = conn.execute(
             "select count(*) as n from findings where org_id = %s and status = 'pending_review'",
             (org,)).fetchone()["n"]

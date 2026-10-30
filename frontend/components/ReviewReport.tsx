@@ -6,7 +6,6 @@ import { Kpi, KpiGrid } from "@/components/KpiGrid";
 import ReportText from "@/components/ReportText";
 import { api, Run } from "@/lib/api";
 
-const BUSY = ["resuming", "reporting"];
 const POLL_MS = 4000;
 
 type Counts = {
@@ -32,7 +31,7 @@ export default function ReviewReport({ refreshKey }: { refreshKey: number }) {
 
   const load = useCallback(async () => {
     const runs = await api.runs();
-    setBusy(runs.some((r) => BUSY.includes(r.status)));
+    setBusy(runs.some((r) => r.status === "resuming" || r.status === "reporting"));
     const latest = runs.find((r) => r.status === "completed");
     setRun(latest ? await api.run(latest.id) : null);
     setLoaded(true);

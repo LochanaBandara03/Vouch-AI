@@ -14,9 +14,11 @@ export type Me = {
 export const homeFor = (role: Role) => (role === "reviewer" ? "/review" : "/audits");
 export type Dataset = { id: string; name: string; row_counts: Record<string, number>; created_at: string };
 export type Step = { id: number; agent: string; action: string; detail: unknown; created_at: string };
+export type RunStatus =
+  | "queued" | "planning" | "detecting" | "awaiting_review" | "resuming" | "reporting" | "completed" | "failed";
 export type Run = {
   id: string; dataset_id: string; dataset_name?: string | null; findings_count?: number;
-  status: string; current_step: string | null;
+  status: RunStatus; active: boolean; findings_counted: boolean; current_step: string | null;
   scope: string | null; summary: Record<string, unknown> | null; created_at: string;
   plan?: { checks: string[]; reason: string } | null; report?: string | null; error?: string | null;
   steps?: Step[];

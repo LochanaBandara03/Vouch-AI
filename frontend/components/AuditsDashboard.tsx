@@ -7,8 +7,6 @@ import { Kpi, KpiGrid } from "@/components/KpiGrid";
 import StartAudit from "@/components/StartAudit";
 import { api, AuditsSummary, Dataset, Run } from "@/lib/api";
 
-const ACTIVE = ["queued", "planning", "detecting", "reporting", "resuming"];
-const NO_COUNT = ["queued", "planning", "detecting", "failed"];
 const POLL_MS = 4000;
 
 const money = new Intl.NumberFormat("en-US", {
@@ -58,7 +56,7 @@ export default function AuditsDashboard() {
   useEffect(() => { load().catch((e) => setError(e.message)); }, [load]);
 
   // Keep the numbers current while an audit is running.
-  const active = runs.some((r) => ACTIVE.includes(r.status));
+  const active = runs.some((r) => r.active);
   useEffect(() => {
     if (!active) return;
     const timer = setInterval(() => { load().catch(() => {}); }, POLL_MS);
@@ -134,7 +132,7 @@ export default function AuditsDashboard() {
                     <td className="py-2.5 pr-4 text-muted">{r.dataset_name ?? "—"}</td>
                     <td className="py-2.5 pr-4"><StatusBadge status={r.status} /></td>
                     <td className="py-2.5 pr-4 text-right tabular-nums">
-                      {NO_COUNT.includes(r.status) ? "—" : r.findings_count ?? 0}
+                      {r.findings_counted ? r.findings_count ?? 0 : "—"}
                     </td>
                     <td className="py-2.5 whitespace-nowrap text-muted">{started(r.created_at)}</td>
                   </tr>

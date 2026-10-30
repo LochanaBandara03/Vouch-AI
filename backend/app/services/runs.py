@@ -7,6 +7,7 @@ from langgraph.types import Command
 from psycopg_pool import ConnectionPool
 
 from app.core.security import CurrentUser
+from app.services.lifecycle import sources_for
 
 log = logging.getLogger(__name__)
 
@@ -29,10 +30,15 @@ def run_graph(graph, pool: ConnectionPool, run_id, payload) -> None:
         graph.invoke(payload, _config(run_id))
     except Exception as exc:
         log.exception("Run %s failed", run_id)
-        with pool.connection() as conn:
-            conn.execute(
-                "update audit_runs set status = 'failed', error = %s, updated_at = now() where id = %s",
-                (str(exc), run_id))
+        mark_failed(pool, run_id, str(exc))
+
+
+def mark_failed(pool: ConnectionPool, run_id, error: str) -> None:
+    with pool.connection() as conn:
+        conn.execute(
+            "update audit_runs set status = 'failed', error = %s, updated_at = now() "
+            "where id = %s and status = any(%s)",
+            (error, run_id, sources_for("failed")))
 
 
 def initial_state(run: dict) -> dict:

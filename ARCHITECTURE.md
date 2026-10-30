@@ -89,7 +89,8 @@ backend/app/
   agents/explain.py          plain-English explanation per finding
   agents/llm.py              optional chat model loader
   services/store.py          Store protocol and PgStore (all agent DB access)
-  services/runs.py           start_run(), resume_run()
+  services/runs.py           start_run(), resume_run(), mark_failed()
+  services/lifecycle.py      run statuses, legal transitions, active and counted sets
   services/tables.py         uploadable tables and their columns
   api/routes/                datasets, runs, findings, dashboard, admin
 backend/tests/               workflow test with an in-memory checkpointer
@@ -325,6 +326,11 @@ stateDiagram-v2
     detecting --> failed
     reporting --> failed
 ```
+
+`services/lifecycle.py` is the source of truth for this diagram. Every status write
+checks its move there (and in SQL), so an illegal move raises instead of saving.
+The API returns `active` and `findings_counted` flags on each run, and the frontend
+reads those rather than keeping its own status lists.
 
 Finding statuses are `open` for findings that need no review, `pending_review`,
 `approved`, and `rejected`. Rejected findings are excluded from the report

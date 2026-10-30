@@ -7,6 +7,7 @@ from psycopg_pool import ConnectionPool
 from app.core.db import get_pool
 from app.core.security import CurrentUser, get_current_user, require_role
 from app.services import runs as svc
+from app.services.lifecycle import with_flags
 
 router = APIRouter(tags=["runs"])
 
@@ -35,12 +36,13 @@ def start(body: StartRun, background: BackgroundTasks, request: Request,
 @router.get("/runs")
 def list_runs(user: CurrentUser = Depends(get_current_user), pool: ConnectionPool = Depends(get_pool)):
     with pool.connection() as conn:
-        return conn.execute(
+        rows = conn.execute(
             "select r.id, r.dataset_id, d.name as dataset_name, r.status, r.current_step, r.scope, r.summary, "
             "r.created_at, (select count(*) from findings f where f.run_id = r.id and f.status <> 'rejected') "
             "as findings_count "
             "from audit_runs r left join datasets d on d.id = r.dataset_id "
             "where r.org_id = %s order by r.created_at desc limit 100", (user.org_id,)).fetchall()
+    return [with_flags(r) for r in rows]
 
 
 @router.get("/runs/{run_id}")
@@ -54,7 +56,7 @@ def get_run(run_id: UUID, user: CurrentUser = Depends(get_current_user),
         run["steps"] = conn.execute(
             "select id, agent, action, detail, created_at from agent_steps where run_id = %s order by id",
             (run_id,)).fetchall()
-    return run
+    return with_flags(run)
 
 
 @router.get("/runs/{run_id}/findings")

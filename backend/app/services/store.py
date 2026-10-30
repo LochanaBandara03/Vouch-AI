@@ -9,6 +9,7 @@ import pandas as pd
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
+from app.services.lifecycle import IllegalTransition, sources_for
 from app.services.tables import TABLES
 
 
@@ -56,7 +57,6 @@ class Store(Protocol):
     def summary(self, run_id: str) -> dict: ...
     def top_findings(self, run_id: str, n: int = 5) -> list[dict]: ...
     def complete(self, run_id: str, summary: dict, report: str) -> None: ...
-    def fail(self, run_id: str, error: str) -> None: ...
     def findings_for_run(self, run_id: str) -> list[dict]: ...
     def save_policy_refs(self, run_id: str, refs: dict[str, list[dict]]) -> None: ...
 
@@ -67,9 +67,12 @@ class PgStore:
 
     def set_status(self, run_id, status, step=None):
         with self.pool.connection() as conn:
-            conn.execute(
+            moved = conn.execute(
                 "update audit_runs set status = %s, current_step = coalesce(%s, current_step), "
-                "updated_at = now() where id = %s", (status, step, run_id))
+                "updated_at = now() where id = %s and status = any(%s)",
+                (status, step, run_id, sources_for(status))).rowcount
+        if not moved:
+            raise IllegalTransition(f"run {run_id} cannot move to {status}")
 
     def add_step(self, run_id, org_id, agent, action, detail=None):
         with self.pool.connection() as conn:
@@ -127,15 +130,12 @@ class PgStore:
 
     def complete(self, run_id, summary, report):
         with self.pool.connection() as conn:
-            conn.execute(
+            moved = conn.execute(
                 "update audit_runs set status = 'completed', current_step = 'completed', summary = %s, "
-                "report = %s, updated_at = now() where id = %s", (Jsonb(summary), report, run_id))
-
-    def fail(self, run_id, error):
-        with self.pool.connection() as conn:
-            conn.execute(
-                "update audit_runs set status = 'failed', error = %s, updated_at = now() where id = %s",
-                (error, run_id))
+                "report = %s, updated_at = now() where id = %s and status = any(%s)",
+                (Jsonb(summary), report, run_id, sources_for("completed"))).rowcount
+        if not moved:
+            raise IllegalTransition(f"run {run_id} cannot move to completed")
 
     def findings_for_run(self, run_id):
         with self.pool.connection() as conn:
