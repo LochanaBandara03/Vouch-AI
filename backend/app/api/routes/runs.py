@@ -6,6 +6,7 @@ from psycopg_pool import ConnectionPool
 
 from app.core.db import get_pool
 from app.core.security import CurrentUser, get_current_user, require_role
+from app.services import risk_models
 from app.services import runs as svc
 from app.services.lifecycle import with_flags
 
@@ -38,7 +39,7 @@ def list_runs(user: CurrentUser = Depends(get_current_user), pool: ConnectionPoo
     with pool.connection() as conn:
         rows = conn.execute(
             "select r.id, r.dataset_id, d.name as dataset_name, r.status, r.current_step, r.scope, r.summary, "
-            "r.created_at, (select count(*) from findings f where f.run_id = r.id and f.status <> 'rejected') "
+            "r.created_at, (select count(*) from findings f where f.run_id = r.id and f.status not in ('rejected', 'suppressed')) "
             "as findings_count "
             "from audit_runs r left join datasets d on d.id = r.dataset_id "
             "where r.org_id = %s order by r.created_at desc limit 100", (user.org_id,)).fetchall()
@@ -64,7 +65,7 @@ def run_findings(run_id: UUID, status: str | None = None,
                  user: CurrentUser = Depends(get_current_user), pool: ConnectionPool = Depends(get_pool)):
     with pool.connection() as conn:
         return conn.execute(
-            "select * from findings where run_id = %s and org_id = %s and (%s::text is null or status = %s) "
+            f"select {risk_models.FINDING_COLUMNS} from findings where run_id = %s and org_id = %s and (%s::text is null or status = %s) "
             f"order by {SEVERITY_ORDER}, record_id", (run_id, user.org_id, status, status)).fetchall()
 
 

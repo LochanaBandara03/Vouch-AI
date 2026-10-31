@@ -11,6 +11,88 @@ from app.agents.reporter import write_report
 from app.agents.state import AuditState
 from app.rules.financial import run_rules
 from app.services.store import Store
+from app.services.suppressions import add_posters, apply_suppressions
+from app.triage.model import load, model_reasons
+from app.triage.prior import attach_prior_reasons
+from app.triage.reasons import reasons
+from app.triage.score import score_findings
+
+
+def attach_triage(findings: list[dict], frames) -> str:
+    """Add risk_score, risk_reasons and triage_features to each finding. Only adds keys; the rule's
+    fields are left as they are. If scoring fails, every score is 0 and the queue keeps the
+    severity order, so a triage error never stops an audit."""
+    try:
+        scores, features = score_findings(findings, frames)
+    except Exception as exc:  # noqa: BLE001
+        for f in findings:
+            f.update(risk_score=0.0, risk_reasons=[], triage_features={})
+        return f"failed, severity order kept: {type(exc).__name__}"
+    for f, score, x in zip(findings, scores, features):
+        f.update(risk_score=score, risk_reasons=reasons(x), triage_features=x)
+    return "scored"
+
+
+def attach_model_scores(findings: list[dict], store, org_id) -> str:
+    """If the org has an active triage model, set p_confirm and risk_model_id on each finding and append
+    the model's reasons to risk_reasons. p_confirm only orders the queue. Nothing is written to the
+    findings until every one has scored, so any error leaves p_confirm None and the reasons as they were,
+    and never stops the audit. A store without active_risk_model (a test fake) has no model."""
+    getter = getattr(store, "active_risk_model", None)
+    if getter is None:
+        return "none"
+    try:
+        row = getter(org_id)
+        if row is None:
+            return "none"
+        model = load(row["artifact"])
+        updates = []
+        for f in findings:
+            p = model.score_finding(f)
+            extra = model_reasons(model, f["triage_features"]) if p is not None else []
+            updates.append((p, row["id"] if p is not None else None, extra))
+    except Exception as exc:  # noqa: BLE001
+        return f"failed, fixed order kept: {type(exc).__name__}"
+    for f, (p, model_id, extra) in zip(findings, updates):
+        f.update(p_confirm=p, risk_model_id=model_id, risk_reasons=[*(f.get("risk_reasons") or []), *extra])
+    return "scored"
+
+
+def attach_suppressions(findings: list[dict], frames, store, org_id) -> str:
+    """Mark findings that match one of the org's reviewer suppressions; they are saved with status
+    'suppressed' instead of open or pending_review. If anything fails, nothing is marked, so a loading
+    error never hides a finding and never stops the audit. A store without active_suppressions (a test
+    fake) has none."""
+    try:
+        add_posters(findings, frames)  # context for the off_hours key; adds an evidence key only
+    except Exception:  # noqa: BLE001
+        pass
+    getter = getattr(store, "active_suppressions", None)
+    if getter is None:
+        return "none"
+    try:
+        rows = getter(org_id)
+        marked = [dict(f) for f in findings]  # work on copies so a failure cannot leave a half-marked list
+        count = apply_suppressions(marked, rows, org_id)
+    except Exception as exc:  # noqa: BLE001
+        return f"failed, nothing suppressed: {type(exc).__name__}"
+    for f, m in zip(findings, marked):
+        f.update({k: m[k] for k in ("suppressed", "suppression_id", "requires_review") if k in m})
+    return f"{count} suppressed"
+
+
+def attach_prior(findings: list[dict], store, org_id) -> str:
+    """Append the reviewer-prior reason (triage/prior.py) using the org's reviewed labels. Reason text
+    only: score, p_confirm, status and order are untouched. Any error leaves every reason as it was and
+    never stops the audit. A store without reviewed_labels (a test fake) has no prior."""
+    getter = getattr(store, "reviewed_labels", None)
+    if getter is None:
+        return "none"
+    try:
+        applied = attach_prior_reasons(findings, getter(org_id))
+    except Exception as exc:  # noqa: BLE001
+        return f"failed, reasons unchanged: {type(exc).__name__}"
+    return "applied" if applied else "none"
 
 
 def build_graph(store: Store, checkpointer, llm=None, embedder=None, index=None):
@@ -34,10 +116,16 @@ def build_graph(store: Store, checkpointer, llm=None, embedder=None, index=None)
             findings.extend(found)
         for f in findings:
             f["explanation"] = explain(f)
+        triage = attach_triage(findings, frames)
+        ranking = attach_model_scores(findings, store, org_id)
+        suppression = attach_suppressions(findings, frames, store, org_id)
+        prior = attach_prior(findings, store, org_id)  # after suppressions, so suppressed reasons stay as they are
         store.save_findings(run_id, org_id, findings)
         review = sum(f["requires_review"] for f in findings)
         store.add_step(run_id, org_id, "detector", "detect",
-                       {"findings": len(findings), "review_required": review})
+                       {"findings": len(findings), "review_required": review, "triage": triage,
+                        "triage_model": ranking,
+                        "suppressions": suppression, "prior": prior})
         return {"findings_count": len(findings), "review_required": review}
 
     def compliance(state: AuditState):

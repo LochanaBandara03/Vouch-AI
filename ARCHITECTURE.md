@@ -88,6 +88,7 @@ backend/app/
   agents/reporter.py         reporter agent: write_report(), rejects numbers not in the facts
   agents/explain.py          plain-English explanation per finding
   agents/llm.py              optional chat model loader
+  triage/                    score.py (risk score), features.py, reasons.py, prior.py, queue.py
   services/store.py          Store protocol and PgStore (all agent DB access)
   services/runs.py           start_run(), resume_run(), mark_failed()
   services/lifecycle.py      run statuses, legal transitions, active and counted sets
@@ -193,6 +194,9 @@ hours.
 - `findings` holds the rule, severity, record reference, evidence (jsonb),
   explanation, confidence, the `requires_review` flag, the review status, and
   who reviewed it.
+- `suppressions` holds reviewer feedback: `rule_id`, a `match` key (jsonb), `reason`, `created_by`,
+  `created_at`, indexed on `(org_id, rule_id)`. Browser-readable by organisation (RLS `org_read`).
+  `findings.suppression_id` (plain uuid, no foreign key) records which one hid a finding.
 - `agent_steps` is an append-only trace of every agent action: the audit trail
   of the auditor itself.
 
@@ -235,7 +239,7 @@ table, which keeps checkpoints small and lets the UI read findings directly.
 | Node | LLM use | Deterministic behaviour | Writes |
 |---|---|---|---|
 | `planner` | Chooses relevant rules from the catalogue for the auditor's scope, with structured output | No scope, no LLM, or an LLM error means every rule runs | `audit_runs.plan`, a step |
-| `detector` | None | Loads the dataset frames, runs the selected rules, adds an explanation to each finding | `findings`, a step |
+| `detector` | None | Loads the dataset frames, runs the selected rules, adds an explanation and a risk score (7.5) to each finding, then marks findings that match a reviewer suppression (7.6) and appends the reviewer-prior reason to the rest (7.5) | `findings`, a step |
 | `request_review` | None | Marks the run `awaiting_review` and logs the pause | `audit_runs.status`, a step |
 | `review_gate` | None | Calls `interrupt()`, so the graph stops here | A step after resuming |
 | `reporter` | Writes an executive summary from the counts and top findings only | Template report if there is no LLM or the call fails | `summary`, `report`, `completed` status |
@@ -247,7 +251,7 @@ All rules live in `rules/financial.py`. Each one returns findings with
 
 | Rule | Logic | Severity |
 |---|---|---|
-| `duplicate_payment` | Same vendor and amount paid within 7 days | high |
+| `duplicate_payment` | An invoice overpaid (`same_invoice`), an invoice re-keyed under a varied number (`rekeyed_invoice`), or the same vendor and amount paid within 7 days (`same_amount`). A `same_amount` match is high only when `evidence.link` ties both payments to one bill: an invoice not on file, an invoice with no PO, one PO over-billed by both, or the same invoice date. With its own invoice and PO each, it is a likely repeat order and is medium (shown, not queued) | high, or medium |
 | `segregation_of_duties` | `created_by = approved_by` | high |
 | `approval_limit_breach` | Amount above the approver's `approval_limit` | high |
 | `ghost_vendor` | Payment to a vendor with no purchase orders | high |
@@ -258,6 +262,109 @@ All rules live in `rules/financial.py`. Each one returns findings with
 To add a rule, write a function that takes the frames and returns findings,
 then register it in `RULES`. The planner, detector, explanations, and report
 pick it up automatically. Add an explanation template in `agents/explain.py`.
+
+### 7.5 Risk score and triage
+
+After every rule has run, the detector adds a `risk_score` (0 to 100), a list of
+`risk_reasons`, and a `triage_features` dict to each finding (`app/triage/`). These
+are new keys only. The rule's own fields, the finding count, and the status stay as
+they are. If scoring fails, every score is 0 and the queue keeps the severity order.
+
+| Component | Points |
+|---|---|
+| Severity base | high 60, medium 35, low 15, multiplied by the finding's confidence (1.0 for deterministic rules) |
+| Amount | 20 x the share of the dataset's payments at or below the amount |
+| Vendor created within 90 days before the payment | +10 |
+| Vendor bank change (audit log) within 30 days before the payment | +10 |
+| Vendor's invoice numbers rise by exactly 1, 5 or more invoices | +5 |
+| Vendor shares a bank account or normalised name with another vendor id | +5 |
+| Cap | 100 |
+
+The weights are fixed in `triage/score.py`. They are not tuned per run. The
+sequential-invoice and duplicate-vendor signals are computed from the frames,
+because the rules of those names (roadmap C) do not exist yet.
+
+The review queue is ordered by `risk_score desc`, then severity, run id, record id,
+and rule id (`triage/queue.py`: `queue_key`, `order_queue`, `QUEUE_ORDER_SQL`). There is
+no reviewer-prior tiebreak. `triage/prior.py` computes a smoothed reject rate per
+`(rule_id, match)` from single reviews only, and it is shown as reason text once a cell
+has 5 labels. The detector appends it last, after suppressions (`graph.attach_prior`), as a count such as
+"reviewers rejected 9 of 10 similar findings reviewed one at a time (same rule and match: ...)"; it
+changes only `risk_reasons`, skips suppressed findings, replaces rather than duplicates an older prior
+line, survives model activation and deactivation, and on any error leaves the reasons as they were
+(detect step detail `prior`: `none`, `applied` or `failed, ...`). The score and the prior only order the queue and explain it. Every
+pending finding still needs a human decision.
+
+A trained model can reorder the queue (`triage/train.py`, `triage/model.py`). It is a
+logistic regression on the saved `triage_features`, trained only on single reviews
+(approved = 1, rejected = 0), with re-detected findings deduplicated and a time split
+(earlier reviews train, later ones test). It trains only with 200 usable labels, 30 of
+the rarer decision, and that decision in 2 or more rules. The artifact is plain JSON and
+is saved inactive; an admin activates it after reading the test metrics. With an active
+model the queue is ordered by `p_confirm desc nulls last`, then the fixed order
+(`order_queue_model`, `MODEL_QUEUE_ORDER_SQL`). With none, the order above is unchanged.
+`p_confirm` is never shown as a prediction; reasons say why a finding was ranked higher.
+`data_gen/evaluate_triage_model.py` exercises the pipeline with the generator as the
+oracle, so it tests the pipeline, not real accuracy.
+Models live in `risk_models` (artifact, metrics, `beats_baseline`, `is_active`, one active
+per organisation). Training saves a model inactive and never activates it. Activating one, in a
+single transaction, deactivates the organisation's current model, then rescores that
+organisation's `pending_review` findings: it writes `findings.p_confirm` and
+`findings.risk_model_id` and appends the model's reasons to `risk_reasons`, keeping the existing
+ones. Findings detected later are scored the same way while a model is active; if that fails,
+`p_confirm` stays null and the audit continues. Deactivating clears both columns on pending
+findings and removes the model's reasons. `p_confirm` is not returned by the findings routes.
+
+### 7.6 Reviewer suppressions and rule health
+
+A reviewer who rejects a finding may tick "suppress similar" (`suppress_similar` on
+`POST /findings/{id}/review`, rejection only). That inserts a `suppressions` row with a match key
+built from the finding's evidence (`services/suppressions.py`, `MATCH_KEYS`):
+
+| Rule | Match key | Evidence it comes from |
+|---|---|---|
+| `duplicate_payment` | `vendor_id`, `amount`, only when `evidence.match` is `same_amount` | `evidence.vendor_id`, `evidence.amount` |
+| `round_amount` | `vendor_id`, `amount` | `evidence.vendor_id`, `evidence.amount` |
+
+A `same_invoice` (overpaid invoice) or `rekeyed_invoice` duplicate is real: it never creates a suppression
+(`suppression_reason` says only repeat-order matches can be suppressed) and no stored row, old or hand-made,
+can hide one, because those findings have no match key. Only the `same_amount` repeat-order look-alike
+is eligible.
+
+`off_hours_posting` is not suppressible. A poster-and-weekday key was too coarse: month-end Saturday
+postings by Finance share poster and weekday with planted ones, and in a what-if it suppressed planted
+anomalies. No row can be created for it and a stored row for it never matches. (The detector still adds
+`posted_by` to its evidence; nothing uses it for suppression.)
+
+No other rule can be suppressed, so segregation of duties, approval limits, ghost vendors, bank
+changes, employee-vendor matches and split payments always reach a reviewer. `sequential_invoice_numbers`
+and `just_under_limit` do not exist yet; add their keys to `MATCH_KEYS` with the rules. `review-all`
+never creates suppressions.
+
+The detector (after scoring) loads the organisation's suppressions through the optional store method
+`active_suppressions`. A finding whose rule and key equal a suppression is saved with status
+`suppressed`, `requires_review` false and `suppression_id` set. It is kept and visible. If the
+suppressions cannot be loaded, nothing is suppressed and the audit continues; the `detect` step records
+the outcome in `detail.suppressions`. Deleting a suppression does not change findings already saved.
+
+`suppressed` is neither open nor confirmed. It does not hold a run in `awaiting_review` (the resume claim
+counts only `pending_review`), is left out of the dashboard and run-list finding counts and out of the
+reporter's top findings, and is reported as `summary.suppressed` with a per-rule `by_rule[rule].suppressed`.
+The reporter's facts include both counts, so the numbers guard accepts them.
+
+`GET /rules/health` reports per rule, over runs started in the last `days`: flagged, confirmed, rejected,
+pending, suppressed and `precision` = confirmed / (confirmed + rejected). Decisions from `review-all`
+(`review_mode` bulk) are left out of confirmed and rejected and counted in `excluded_bulk`.
+
+`data_gen/evaluate_suppression.py` simulates one review round on `--hard` data with `labels.csv` as the
+oracle (it tests the pipeline, not real-world accuracy). It rejects every queued finding that is not
+planted, builds keys with `match_key`, and re-runs through the detector's `attach_suppressions`, both on
+the same dataset (upper bound) and on a second seed (amounts and repeat orders differ by seed, so keys
+rarely transfer). It prints precision and recall before and after per rule and how many planted
+anomalies were suppressed. A separate what-if also reviews medium and low findings, which the product
+cannot do. In that what-if the `off_hours_posting` key (poster, weekday) suppressed planted anomalies,
+because Finance's month-end Saturday postings share poster and weekday with planted Saturday postings.
+That rule has therefore been removed from `MATCH_KEYS` (7.6).
 
 ## 8. Human in the loop
 
@@ -333,7 +440,7 @@ The API returns `active` and `findings_counted` flags on each run, and the front
 reads those rather than keeping its own status lists.
 
 Finding statuses are `open` for findings that need no review, `pending_review`,
-`approved`, and `rejected`. Rejected findings are excluded from the report
+`approved`, `rejected`, and `suppressed` (matched a reviewer suppression, see 7.6). Rejected findings are excluded from the report
 totals and counted as false positives.
 
 ## 9. API reference
@@ -352,11 +459,19 @@ All endpoints except `/health` require `Authorization: Bearer <JWT>`.
 | GET | `/runs/{id}` | any | Run with its agent steps |
 | GET | `/runs/{id}/findings?status=` | any | Findings ordered by severity |
 | POST | `/runs/{id}/resume` | admin, reviewer | Manual resume; `409` if findings are still pending |
-| GET | `/findings/review-queue` | any | All `pending_review` findings in the organisation |
-| POST | `/findings/{id}/review` | admin, reviewer | `{decision: approved or rejected, note}`. Reviewing the last pending finding resumes the run automatically. |
+| GET | `/findings/review-queue` | any | All `pending_review` findings in the organisation, ordered by `risk_score` desc, then severity, run, record, rule, or by the active model first (7.5). Rows carry `risk_score` and `risk_reasons`. |
+| POST | `/findings/{id}/review` | admin, reviewer | `{decision: approved or rejected, note, suppress_similar?: bool}`. Reviewing the last pending finding resumes the run automatically. Returns `{id, status, run_resumed, suppression_created, suppression_id?, suppression_reason?}`; a suppression is made only for a rejection of a supported rule (7.6), otherwise `suppression_created` is false with a reason when one was asked for. |
+| POST | `/findings/review-all` | admin, reviewer | Bulk decision on every pending finding in the organisation (`review_mode` bulk). Ignores `suppress_similar`. |
+| GET | `/suppressions` | admin, reviewer | The organisation's suppressions, newest first: `id, rule_id, match, reason, created_by, created_by_email, created_at, suppressed_count`. |
+| DELETE | `/suppressions/{id}` | admin | Remove a suppression. `204`, or `404` if not in the organisation. Findings already suppressed are unchanged. |
+| GET | `/rules/health?days=30` | any | `{days, excluded_bulk, note, rules: [{rule_id, description, severity, flagged, confirmed, rejected, pending, suppressed, excluded_bulk, precision}]}`, sorted by rejected. `precision` is null with no decisions. Every catalogue rule appears. `days` 1 to 365. |
 | GET | `/admin/users` | admin | Users: `id, email, role, status, requested_role, created_at` |
 | PATCH | `/admin/users/{id}` | admin | Change a user's role. An admin cannot demote themselves. |
 | POST | `/admin/users/{id}/approve` | admin | Set `status` to `active`, keeping the profile's role (the requested role unless an admin changed it). Returns the user, `404` if not in the organisation, idempotent. |
+| GET | `/admin/risk-model` | admin | Triage model status: `readiness` (train.readiness dict: `ready, n_labels, n_approved, n_rejected, needed, excluded, message`), `active` (model summary or null), `models` (newest first, with `metrics` and `beats_baseline`, never the artifact), `labels_since_active`, `retrain_suggested` (7.5). |
+| POST | `/admin/risk-model/train` | admin | Train from the organisation's single reviews. Returns `{trained, message, model, readiness}`. A trained model is saved inactive; when not trained, `message` gives the shortfall and nothing is written. |
+| POST | `/admin/risk-model/{id}/activate` | admin | Make the model active and rescore pending findings (7.5). Returns the model summary plus `rescored`. `404` if not in the organisation, `409` if its artifact cannot be loaded. |
+| POST | `/admin/risk-model/deactivate` | admin | Turn the active model off. Returns `{deactivated}`. |
 
 Interactive docs are served at `/docs` while the backend runs.
 

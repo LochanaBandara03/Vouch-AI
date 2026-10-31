@@ -176,6 +176,25 @@ create table audit_runs (
   updated_at   timestamptz not null default now()
 );
 
+-- Trained triage models. Saved inactive; an admin activates one (one active per org). API only, no browser policy.
+create table risk_models (
+  id           uuid primary key default gen_random_uuid(),
+  org_id       uuid not null references organizations (id),
+  artifact     jsonb not null,
+  metrics      jsonb not null,
+  feature_set  text,
+  train_until  timestamptz,
+  n_labels     int,
+  n_rejected   int,
+  beats_baseline boolean not null default false,
+  is_active    boolean not null default false,
+  created_at   timestamptz default now(),
+  created_by   uuid references profiles (id),
+  activated_at timestamptz,
+  activated_by uuid references profiles (id)
+);
+create unique index risk_models_one_active_idx on risk_models (org_id) where is_active;
+
 create table findings (
   id              uuid primary key default gen_random_uuid(),
   run_id          uuid not null references audit_runs (id) on delete cascade,
@@ -189,14 +208,37 @@ create table findings (
   confidence      real not null default 1.0,
   requires_review boolean not null default false,
   status          text not null default 'open'
-                  check (status in ('open', 'pending_review', 'approved', 'rejected')),
+                  check (status in ('open', 'pending_review', 'approved', 'rejected', 'suppressed')),
   reviewed_by     uuid references profiles (id),
   reviewed_at     timestamptz,
   review_note     text,
-  policy_refs     jsonb not null default '[]'
+  policy_refs     jsonb not null default '[]',
+  risk_score      real not null default 0,
+  risk_reasons    jsonb not null default '[]',
+  triage_features jsonb not null default '{}',
+  review_mode     text check (review_mode in ('single', 'bulk')),
+  p_confirm       real,
+  risk_model_id   uuid references risk_models (id),
+  suppression_id  uuid                     -- which suppression hid it; no foreign key on purpose
 );
+create index findings_suppression_idx on findings (suppression_id) where suppression_id is not null;
 create index findings_run_idx on findings (run_id);
 create index findings_pending_idx on findings (org_id) where status = 'pending_review';
+create index findings_queue_idx on findings (org_id, risk_score desc) where status = 'pending_review';
+create index findings_model_queue_idx on findings (org_id, p_confirm desc nulls last) where status = 'pending_review';
+
+-- Reviewer suppressions: a rule id plus a match key from a rejected finding. The detector saves later
+-- findings with an equal key as status 'suppressed'. Keep in step with migrations/007_suppressions.sql.
+create table suppressions (
+  id         uuid primary key default gen_random_uuid(),
+  org_id     uuid not null references organizations (id),
+  rule_id    text not null,
+  match      jsonb not null,
+  reason     text,
+  created_by uuid references profiles (id),
+  created_at timestamptz default now()
+);
+create index suppressions_org_rule_idx on suppressions (org_id, rule_id);
 
 -- Append-only trace of every agent action.
 create table agent_steps (
@@ -228,6 +270,8 @@ alter table journal_entries  enable row level security;
 alter table audit_logs       enable row level security;
 alter table audit_runs       enable row level security;
 alter table findings         enable row level security;
+alter table risk_models      enable row level security;
+alter table suppressions     enable row level security;
 alter table agent_steps      enable row level security;
 alter table policy_chunks    enable row level security;
 
@@ -237,6 +281,7 @@ create policy org_read on datasets      for select using (org_id = current_org()
 create policy org_read on audit_runs    for select using (org_id = current_org());
 create policy org_read on findings      for select using (org_id = current_org());
 create policy org_read on agent_steps   for select using (org_id = current_org());
+create policy org_read on suppressions  for select using (org_id = current_org());
 
 -- Realtime ---------------------------------------------------------------
 

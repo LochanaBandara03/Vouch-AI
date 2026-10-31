@@ -15,6 +15,8 @@ Terms, used exactly:
 - Confirmed: a flagged finding a reviewer approved. These are the real issues.
 - Rejected: a flagged finding a reviewer dismissed as a false positive. Not an issue.
 - Open: a medium or low finding that needs no review. Never call it pending.
+- Suppressed: a flagged finding that matched a reviewer's earlier "suppress similar" rejection. It was
+  saved, not reviewed, and is neither open nor confirmed. State the count when it is above zero.
 
 Format, plain text:
 1. One opening sentence with the bottom line: records checked, findings flagged, findings confirmed.
@@ -44,11 +46,13 @@ def template_report(summary: dict) -> str:
         f"- **Confirmed:** {summary['confirmed']} worth ${summary['value_confirmed']:,.2f}",
         f"- **Rejected as false positives:** {summary['rejected']}",
         f"- **Open, no review needed:** {summary['open']}",
+        *([f"- **Suppressed (matched an earlier rejection):** {summary['suppressed']}"] if summary.get("suppressed") else []),
         "- **By severity:** " + (", ".join(f"{k} {v}" for k, v in summary["by_severity"].items()) or "none"),
         "**By rule**",
     ]
     for rule, c in summary["by_rule"].items():
-        lines.append(f"- {rule}: {c['flagged']} flagged, {c['confirmed']} confirmed, {c['rejected']} rejected")
+        extra = f", {c['suppressed']} suppressed" if c.get("suppressed") else ""
+        lines.append(f"- {rule}: {c['flagged']} flagged, {c['confirmed']} confirmed, {c['rejected']} rejected{extra}")
     if not summary["by_rule"]:
         lines.append("- none")
     return "\n".join(lines)
@@ -65,10 +69,12 @@ def _facts(summary: dict, top_findings: list[dict]) -> str:
         f"Confirmed: {summary['confirmed']}, value ${summary['value_confirmed']:,.2f}",
         f"Rejected as false positives: {summary['rejected']}",
         f"Open (medium or low, no review needed): {summary['open']}",
+        f"Suppressed (matched an earlier reviewer rejection, not reviewed): {summary.get('suppressed', 0)}",
         "By severity: " + (", ".join(f"{k} {v}" for k, v in summary["by_severity"].items()) or "none"),
-        "By rule (flagged, confirmed, rejected):",
+        "By rule (flagged, confirmed, rejected, suppressed):",
     ]
-    lines += [f"- {rule}: {c['flagged']}, {c['confirmed']}, {c['rejected']}" for rule, c in summary["by_rule"].items()]
+    lines += [f"- {rule}: {c['flagged']}, {c['confirmed']}, {c['rejected']}, {c.get('suppressed', 0)}"
+              for rule, c in summary["by_rule"].items()]
     lines.append("Top findings (rule, severity, record, status, explanation):")
     lines += [
         f"- {t['rule_id']}, {t['severity']}, {t['record_id']}, status {t['status']}: {t['explanation']}"

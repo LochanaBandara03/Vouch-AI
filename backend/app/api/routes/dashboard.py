@@ -34,7 +34,7 @@ def audits_summary(user: CurrentUser = Depends(get_current_user), pool: Connecti
             "coalesce(sum(coalesce((f.evidence->>'amount')::numeric, (f.evidence->>'invoice_amount')::numeric)), 0) "
             "as amount "
             "from findings f join latest l on l.id = f.run_id "
-            "where f.org_id = %s and f.status <> 'rejected' group by f.rule_id, f.severity",
+            "where f.org_id = %s and f.status not in ('rejected', 'suppressed') group by f.rule_id, f.severity",
             (org, counted, org)).fetchall()
         datasets = conn.execute(f"select count(*) as n from ({LATEST_RUNS}) latest", (org, counted)).fetchone()["n"]
         pending = conn.execute(

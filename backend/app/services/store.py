@@ -9,11 +9,14 @@ import pandas as pd
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
+from app.services import risk_models, suppressions
 from app.services.lifecycle import IllegalTransition, sources_for
 from app.services.tables import TABLES
 
 
 def status_for(finding: dict) -> str:
+    if finding.get("suppressed"):
+        return "suppressed"
     return "pending_review" if finding["requires_review"] else "open"
 
 
@@ -27,6 +30,7 @@ def summarize(rows: list[dict], records: int = 0) -> dict:
     false positive, or open (needs no review)."""
     confirmed = [r for r in rows if r["status"] == "approved"]
     rejected = [r for r in rows if r["status"] == "rejected"]
+    suppressed = [r for r in rows if r["status"] == "suppressed"]
     by_rule = {}
     for rule in sorted({r["rule_id"] for r in rows}):
         mine = [r for r in rows if r["rule_id"] == rule]
@@ -34,13 +38,15 @@ def summarize(rows: list[dict], records: int = 0) -> dict:
             "flagged": len(mine),
             "confirmed": sum(r["status"] == "approved" for r in mine),
             "rejected": sum(r["status"] == "rejected" for r in mine),
+            "suppressed": sum(r["status"] == "suppressed" for r in mine),
         }
     return {
         "records": records,
         "flagged": len(rows),
         "confirmed": len(confirmed),
         "rejected": len(rejected),
-        "open": len(rows) - len(confirmed) - len(rejected),
+        "suppressed": len(suppressed),
+        "open": len(rows) - len(confirmed) - len(rejected) - len(suppressed),
         "value_flagged": sum(_amount(r["evidence"]) for r in rows),
         "value_confirmed": sum(_amount(r["evidence"]) for r in confirmed),
         "by_severity": dict(Counter(r["severity"] for r in rows)),
@@ -59,6 +65,12 @@ class Store(Protocol):
     def complete(self, run_id: str, summary: dict, report: str) -> None: ...
     def findings_for_run(self, run_id: str) -> list[dict]: ...
     def save_policy_refs(self, run_id: str, refs: dict[str, list[dict]]) -> None: ...
+    # Optional: a store without it (a test fake) has no suppressions. See graph.attach_suppressions.
+    # def active_suppressions(self, org_id: str) -> list[dict]: ...
+    # Optional: a store without it (a test fake) means no active model. See graph.attach_model_scores.
+    # def active_risk_model(self, org_id: str) -> dict | None: ...
+    # Optional: a store without it (a test fake) means no reviewer prior. See graph.attach_prior.
+    # def reviewed_labels(self, org_id: str) -> list[dict]: ...
 
 
 class PgStore:
@@ -104,11 +116,26 @@ class PgStore:
         with self.pool.connection() as conn, conn.cursor() as cur:
             cur.executemany(
                 "insert into findings (run_id, org_id, rule_id, severity, record_type, record_id, evidence, "
-                "explanation, confidence, requires_review, status) "
-                "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                "explanation, confidence, requires_review, status, risk_score, risk_reasons, triage_features, "
+                "p_confirm, risk_model_id, suppression_id) "
+                "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 [(run_id, org_id, f["rule_id"], f["severity"], f["record_type"], f["record_id"],
                   Jsonb(f["evidence"]), f.get("explanation"), f["confidence"], f["requires_review"],
-                  status_for(f)) for f in findings])
+                  status_for(f), float(f.get("risk_score") or 0.0), Jsonb(f.get("risk_reasons") or []),
+                  Jsonb(f.get("triage_features") or {}), f.get("p_confirm"), f.get("risk_model_id"),
+                  f.get("suppression_id") if f.get("suppressed") else None)
+                 for f in findings])
+
+    def active_risk_model(self, org_id):
+        """The org's active triage model row (with artifact), or None."""
+        return risk_models.active_model(self.pool, org_id)
+
+    def active_suppressions(self, org_id):
+        return suppressions.active_suppressions(self.pool, org_id)
+
+    def reviewed_labels(self, org_id):
+        """The org's approved and rejected findings, for the reviewer prior (graph.attach_prior)."""
+        return reviewed_labels(self.pool, org_id)
 
     def summary(self, run_id):
         with self.pool.connection() as conn:
@@ -124,7 +151,7 @@ class PgStore:
         with self.pool.connection() as conn:
             return conn.execute(
                 "select rule_id, severity, record_id, status, explanation from findings "
-                "where run_id = %s and status <> 'rejected' "
+                "where run_id = %s and status not in ('rejected', 'suppressed') "
                 "order by case severity when 'high' then 0 when 'medium' then 1 else 2 end, record_id limit %s",
                 (run_id, n)).fetchall()
 
@@ -147,3 +174,15 @@ class PgStore:
             cur.executemany(
                 "update findings set policy_refs = %s where id = %s and run_id = %s",
                 [(Jsonb(cites), finding_id, run_id) for finding_id, cites in refs.items()])
+
+
+REVIEWED_LABELS_SQL = (
+    "select rule_id, evidence->>'match' as match, status, review_mode from findings "
+    "where org_id = %s and status in ('approved', 'rejected')")
+
+
+def reviewed_labels(pool: ConnectionPool, org_id) -> list[dict]:
+    """Reviewed findings of one org, as input for triage.prior.reject_priors. Rows with
+    review_mode 'bulk' or null are returned too; the prior ignores them. Reason text only, never ordering."""
+    with pool.connection() as conn:
+        return conn.execute(REVIEWED_LABELS_SQL, (org_id,)).fetchall()
