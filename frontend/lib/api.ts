@@ -27,8 +27,9 @@ export type Finding = {
   id: string; run_id: string; rule_id: string; severity: "high" | "medium" | "low";
   record_type: string; record_id: string; evidence: Record<string, unknown>;
   explanation: string | null; confidence: number; requires_review: boolean;
-  status: "open" | "pending_review" | "approved" | "rejected"; review_note: string | null;
+  status: "open" | "pending_review" | "approved" | "rejected" | "suppressed"; review_note: string | null;
   policy_refs: { clause: string; title: string; score: number | null }[];
+  risk_score?: number; risk_reasons?: string[]; review_mode?: "single" | "bulk" | null;
 };
 export type AuditsSummary = {
   runs_this_month: number; runs_last_month: number; open_findings: number; datasets: number;
@@ -43,6 +44,41 @@ export type User = {
   id: string; email: string | null; role: Role; status: UserStatus;
   requested_role: RequestedRole | null; created_at: string;
 };
+
+export type RiskModelReadiness = {
+  ready: boolean; n_labels: number; n_approved: number; n_rejected: number;
+  minority_class: string | null; n_minority: number; minority_rules: number;
+  needed: { labels: number; minority: number; rules: number };
+  excluded: { not_single: number; undecided: number; no_reviewed_at: number; no_features: number; duplicates: number };
+  message: string;
+};
+export type RiskModel = {
+  id: string; feature_set: string; train_until: string | null; n_labels: number; n_rejected: number;
+  beats_baseline: boolean; is_active: boolean; metrics: Record<string, unknown> | null;
+  created_at: string; created_by: string | null; activated_at: string | null; activated_by: string | null;
+};
+export type RiskModelState = {
+  readiness: RiskModelReadiness; active: RiskModel | null; models: RiskModel[];
+  labels_since_active: number; retrain_suggested: boolean;
+};
+export type RiskModelTrainResult = {
+  trained: boolean; message: string; model: RiskModel | null; readiness: RiskModelReadiness;
+};
+
+export type ReviewResult = {
+  id: string; status: string; run_resumed: boolean;
+  suppression_created?: boolean; suppression_id?: string | null; suppression_reason?: string | null;
+};
+export type Suppression = {
+  id: string; rule_id: string; match: Record<string, unknown>; reason: string | null;
+  created_by: string | null; created_by_email: string | null; created_at: string; suppressed_count: number;
+};
+export type RuleHealthRow = {
+  rule_id: string; description: string | null; severity: "high" | "medium" | "low";
+  flagged: number; confirmed: number; rejected: number; pending: number; suppressed: number;
+  excluded_bulk: number; precision: number | null;
+};
+export type RuleHealth = { days: number; excluded_bulk: number; note: string | null; rules: RuleHealthRow[] };
 
 function describeDetail(detail: unknown): string | null {
   if (typeof detail === "string") return detail;
@@ -81,13 +117,34 @@ export const api = {
     request<{ id: string }>("/runs", json("POST", { dataset_id, scope })),
   auditsSummary: () => request<AuditsSummary>("/dashboard/audits"),
   reviewSummary: () => request<ReviewSummary>("/dashboard/review-summary"),
-  findings: (runId: string) => request<Finding[]>(`/runs/${runId}/findings`),
+  findings: (runId: string, status?: string) =>
+    request<Finding[]>(`/runs/${runId}/findings${status ? `?status=${encodeURIComponent(status)}` : ""}`),
   reviewQueue: () => request<Finding[]>("/findings/review-queue"),
-  review: (id: string, decision: "approved" | "rejected", note: string) =>
-    request<{ run_resumed: boolean }>(`/findings/${id}/review`, json("POST", { decision, note })),
+  review: (id: string, decision: "approved" | "rejected", note: string, suppressSimilar = false) =>
+    request<ReviewResult>(
+      `/findings/${id}/review`,
+      json("POST", suppressSimilar ? { decision, note, suppress_similar: true } : { decision, note }),
+    ),
+  suppressions: () => request<Suppression[]>("/suppressions"),
+  deleteSuppression: async (id: string): Promise<void> => {
+    const { data } = await supabase.auth.getSession();
+    const headers = new Headers();
+    if (data.session) headers.set("Authorization", `Bearer ${data.session.access_token}`);
+    const res = await fetch(`${BASE}/suppressions/${id}`, { method: "DELETE", headers });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(describeDetail(body.detail) ?? `${res.status} ${res.statusText}`);
+    }
+  },
+  ruleHealth: (days = 30) => request<RuleHealth>(`/rules/health?days=${days}`),
   reviewAll: (decision: "approved" | "rejected") =>
     request<{ reviewed: number; runs_resumed: number }>("/findings/review-all", json("POST", { decision, note: null })),
   users: () => request<User[]>("/admin/users"),
   approve: (id: string) => request<User>(`/admin/users/${id}/approve`, { method: "POST" }),
   setRole: (id: string, role: Role) => request<User>(`/admin/users/${id}`, json("PATCH", { role })),
+  riskModel: () => request<RiskModelState>("/admin/risk-model"),
+  trainRiskModel: () => request<RiskModelTrainResult>("/admin/risk-model/train", { method: "POST" }),
+  activateRiskModel: (id: string) =>
+    request<RiskModel & { rescored: number }>(`/admin/risk-model/${id}/activate`, { method: "POST" }),
+  deactivateRiskModel: () => request<{ deactivated: boolean }>("/admin/risk-model/deactivate", { method: "POST" }),
 };

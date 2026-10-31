@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Shell, { useMe } from "@/components/Shell";
+import SuppressionsPanel from "@/components/SuppressionsPanel";
+import TriageModelPanel from "@/components/TriageModelPanel";
 import { api, Role, User } from "@/lib/api";
 
 const ROLES: Role[] = ["admin", "auditor", "reviewer"];
@@ -48,5 +50,5 @@ function Users() {
 }
 
 export default function Page() {
-  return <Shell><Users /></Shell>;
+  return <Shell><div className="space-y-10"><Users /><SuppressionsPanel /><TriageModelPanel /></div></Shell>;
 }

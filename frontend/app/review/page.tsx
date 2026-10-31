@@ -6,6 +6,7 @@ import ConfirmDialog from "@/components/ConfirmDialog";
 import { Kpi, KpiGrid } from "@/components/KpiGrid";
 import PolicyRefs from "@/components/PolicyRefs";
 import ReviewReport from "@/components/ReviewReport";
+import RuleHealthPanel from "@/components/RuleHealthPanel";
 import Shell from "@/components/Shell";
 import { api, Finding, ReviewSummary } from "@/lib/api";
 
@@ -24,7 +25,17 @@ function kpis(s: ReviewSummary): Kpi[] {
   ];
 }
 
+/** Only a duplicate_payment same_amount finding can be suppressed; returns the plain-words match or null. */
+function suppressibleMatch(f: Finding): string | null {
+  if (f.rule_id !== "duplicate_payment" || f.evidence?.match !== "same_amount") return null;
+  const vendor = f.evidence.vendor_id;
+  const amount = Number(f.evidence.amount);
+  if (vendor == null || vendor === "" || !Number.isFinite(amount)) return null;
+  return `payments to vendor ${String(vendor)} of ${amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
 function Queue() {
+  const [suppress, setSuppress] = useState<Record<string, boolean>>({});
   const [items, setItems] = useState<Finding[] | null>(null);
   const [summary, setSummary] = useState<ReviewSummary | null>(null);
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -45,8 +56,15 @@ function Queue() {
     setError(null);
     setNotice(null);
     try {
-      const res = await api.review(id, decision, notes[id] ?? "");
-      if (res.run_resumed) setNotice("The audit resumed and the report is being written.");
+      const wantSuppress = decision === "rejected" && !!suppress[id];
+      const res = await api.review(id, decision, notes[id] ?? "", wantSuppress);
+      const parts: string[] = [];
+      if (res.run_resumed) parts.push("The audit resumed and the report is being written.");
+      if (wantSuppress) {
+        if (res.suppression_created) parts.push("Similar findings will be suppressed in future runs. They are still saved and shown on the run page.");
+        else if (res.suppression_reason) parts.push(`No suppression was created: ${res.suppression_reason}`);
+      }
+      if (parts.length) setNotice(parts.join(" "));
       await load();
     } catch (e) { setError((e as Error).message); }
   }
@@ -98,8 +116,21 @@ function Queue() {
               <SeverityBadge severity={f.severity} />
               <span className="font-medium">{f.rule_id}</span>
               <span className="text-muted">{f.record_id}</span>
+              {!!f.risk_score && (
+                <span className="ml-auto text-xs text-muted" title="Risk score, 0 to 100">
+                  Risk <span className="font-medium tabular-nums text-ink">{Math.round(f.risk_score)}</span>
+                </span>
+              )}
             </div>
             <p>{f.explanation}</p>
+            {!!f.risk_reasons?.length && (
+              <div>
+                <p className="text-xs font-medium text-muted">Ranked here because</p>
+                <ul className="list-disc pl-5">
+                  {f.risk_reasons.slice(0, 3).map((r, i) => <li key={i}>{r}</li>)}
+                </ul>
+              </div>
+            )}
             <PolicyRefs refs={f.policy_refs} />
             <pre className="overflow-x-auto rounded-xl bg-mist p-2 text-xs">{JSON.stringify(f.evidence, null, 2)}</pre>
             <div className="flex flex-wrap gap-2">
@@ -111,10 +142,28 @@ function Queue() {
               <button type="button" onClick={() => decide(f.id, "rejected")}
                 className="rounded-full border border-ink/25 px-5 py-1.5 text-ink hover:bg-sage-soft">Reject</button>
             </div>
+            {(() => {
+              const match = suppressibleMatch(f);
+              if (!match) return null;
+              return (
+                <div className="rounded-xl bg-mist p-3 text-xs">
+                  <label className="flex items-center gap-2 text-sm">
+                    <input type="checkbox" checked={!!suppress[f.id]}
+                      onChange={(e) => setSuppress({ ...suppress, [f.id]: e.target.checked })} />
+                    Also suppress similar findings in future runs
+                  </label>
+                  <p className="mt-1 text-muted">
+                    Applies only when you choose Reject. It will match future repeat-order look-alike {match}.
+                    Suppressed findings are still saved, shown on the run page and counted in the report.
+                  </p>
+                </div>
+              );
+            })()}
           </div>
         ))}
       </section>
 
+      <RuleHealthPanel refreshKey={refreshKey} />
       <ReviewReport refreshKey={refreshKey} />
     </div>
   );

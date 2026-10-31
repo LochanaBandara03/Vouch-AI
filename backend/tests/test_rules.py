@@ -1,6 +1,7 @@
 """Edge cases for the rules that the seeded answer key does not isolate."""
 import pandas as pd
 
+from app.agents.explain import explain
 from app.rules.financial import (
     _invoice_key, approval_after_payment, approval_log_mismatch, bank_change_before_payment, duplicate_payment,
     employee_vendor_match, round_amount, split_payment,
@@ -54,6 +55,73 @@ def test_duplicate_leaves_instalments_that_add_up_to_the_invoice():
     i = invoices(("I1", "000777", "V1", 1000.10))
     assert duplicate_payment({"payments": p, "invoices": i}) == []
     assert duplicate_payment({"payments": p, "invoices": i.drop(columns="invoice_number")}) == []
+
+
+def same_amount_case(second_invoice: dict, second_po: dict | None = None, second_invoice_id="I2"):
+    """P1 pays I1 on PO1; P2, two days later, pays the same vendor the same amount on `second_invoice_id`."""
+    p = payments(("P1", "I1", "V1", 900.10, "2025-03-03 10:00", "C1", "E1"),
+                 ("P2", second_invoice_id, "V1", 900.10, "2025-03-05 10:00", "C1", "E1"))
+    i = pd.DataFrame([{"invoice_id": "I1", "invoice_number": "000777", "po_id": "PO1", "vendor_id": "V1",
+                       "amount": 900.10, "invoice_date": "2025-02-10"},
+                      {"invoice_id": "I2", "invoice_number": "000912", "po_id": "PO2", "vendor_id": "V1",
+                       "amount": 900.10, "invoice_date": "2025-02-14", **second_invoice}])
+    i["invoice_date"] = pd.to_datetime(i["invoice_date"])
+    po = pd.DataFrame([{"po_id": "PO1", "vendor_id": "V1", "amount": 900.10},
+                       {"po_id": "PO2", "vendor_id": "V1", "amount": 900.10, **(second_po or {})}])
+    found = duplicate_payment({"payments": p, "invoices": i, "purchase_orders": po})
+    assert [f["record_id"] for f in found] == ["P2"] and found[0]["evidence"]["match"] == "same_amount"
+    return found[0]
+
+
+def test_same_amount_on_its_own_invoice_and_po_is_kept_as_an_unreviewed_repeat_order():
+    f = same_amount_case({})
+    assert (f["severity"], f["requires_review"], f["evidence"]["link"]) == ("medium", False, None)
+    assert (f["evidence"]["invoice_id"], f["evidence"]["original_invoice_id"]) == ("I2", "I1")
+    assert "repeat order" in explain(f)
+
+
+def test_same_amount_tied_to_one_bill_stays_high():
+    cases = {
+        "missing_invoice": same_amount_case({}, second_invoice_id=None),
+        "missing_po": same_amount_case({"po_id": None}),
+        "same_po": same_amount_case({"po_id": "PO1"}),
+        "same_invoice_date": same_amount_case({"invoice_date": "2025-02-10"}),
+    }
+    for link, f in cases.items():
+        assert (f["severity"], f["requires_review"], f["evidence"]["link"]) == ("high", True, link), link
+        assert f["evidence"]["reason"] in explain(f)
+    assert cases["missing_invoice"]["evidence"]["invoice_id"] is None
+
+
+def test_same_amount_on_one_po_that_covers_both_invoices_is_a_repeat_order():
+    f = same_amount_case({"po_id": "PO1"}, second_po=None)
+    # PO1 orders 900.10 and is billed 1,800.20: over-billed, so high. A PO big enough for both is not.
+    assert f["evidence"]["link"] == "same_po"
+    p = payments(("P1", "I1", "V1", 900.10, "2025-03-03 10:00", "C1", "E1"),
+                 ("P2", "I2", "V1", 900.10, "2025-03-05 10:00", "C1", "E1"))
+    i = pd.DataFrame([{"invoice_id": "I1", "po_id": "PO1", "vendor_id": "V1", "amount": 900.10},
+                      {"invoice_id": "I2", "po_id": "PO1", "vendor_id": "V1", "amount": 900.10}])
+    po = pd.DataFrame([{"po_id": "PO1", "vendor_id": "V1", "amount": 1_800.20}])
+    [f] = duplicate_payment({"payments": p, "invoices": i, "purchase_orders": po})
+    assert (f["severity"], f["evidence"]["link"]) == ("medium", None)
+
+
+def test_same_amount_stays_high_when_documents_cannot_be_checked():
+    p = payments(("P1", "I1", "V1", 900.10, "2025-03-03 10:00", "C1", "E1"),
+                 ("P2", "I2", "V1", 900.10, "2025-03-05 10:00", "C1", "E1"))
+    [f] = duplicate_payment({"payments": p})
+    assert (f["severity"], f["evidence"]["link"]) == ("high", "missing_invoice")
+    no_po_column = invoices(("I1", "000777", "V1", 900.10), ("I2", "000912", "V1", 900.10))
+    [f] = duplicate_payment({"payments": p, "invoices": no_po_column})
+    assert (f["severity"], f["evidence"]["link"]) == ("high", "missing_po")
+
+
+def test_equal_instalments_of_one_invoice_are_not_queued():
+    p = payments(("P1", "I1", "V1", 500.05, "2025-03-03 10:00", "C1", "E1"),
+                 ("P2", "I1", "V1", 500.05, "2025-03-05 10:00", "C1", "E1"))
+    i = pd.DataFrame([{"invoice_id": "I1", "po_id": "PO1", "vendor_id": "V1", "amount": 1_000.10}])
+    [f] = duplicate_payment({"payments": p, "invoices": i})
+    assert (f["severity"], f["requires_review"], f["evidence"]["link"]) == ("medium", False, None)
 
 
 def test_employee_vendor_match_needs_a_shared_account_and_a_payment():

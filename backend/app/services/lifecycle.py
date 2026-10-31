@@ -9,6 +9,12 @@ TERMINAL = frozenset({"completed", "failed"})
 ACTIVE = frozenset({"queued", "planning", "detecting", "resuming", "reporting"})
 COUNTED_STATUSES = frozenset({"awaiting_review", "resuming", "reporting", "completed"})
 
+# Finding statuses. Only pending_review holds a run in awaiting_review (see runs.claim_resume).
+# 'suppressed' is neither open nor confirmed: the finding was saved but matched a reviewer suppression.
+FINDING_STATUSES = ("open", "pending_review", "approved", "rejected", "suppressed")
+HOLDS_RUN = frozenset({"pending_review"})
+NOT_OPEN = frozenset({"approved", "rejected", "suppressed"})
+
 _MOVES = {
     "queued": {"planning"},
     "planning": {"detecting"},
