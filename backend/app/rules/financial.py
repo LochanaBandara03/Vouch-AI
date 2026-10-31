@@ -51,21 +51,71 @@ INSTALMENT_TOLERANCE = 0.01   # instalments rounded to cents may differ from the
 REKEY_TOLERANCE = 0.01        # re-keyed invoices must be within 1% of each other
 
 
+def _id(value) -> str | None:
+    """A record id, or None when it is missing (None, NaN, empty)."""
+    return None if value is None or pd.isna(value) or str(value) == "" else str(value)
+
+
+def _same_amount_link(prev: dict, cur: dict, invoices: pd.DataFrame | None,
+                      po_amounts: pd.Series | None) -> tuple[str | None, str]:
+    """What ties two same-vendor, same-amount payments to one bill, and a sentence saying so.
+
+    The link is None only when each payment is shown to rest on its own invoice and its own purchase
+    order, which is how a genuine repeat order is told apart from a bill paid twice. Anything that
+    cannot be shown (no invoice table, an invoice not on file, an invoice without a PO) counts as a link,
+    so the finding stays high. Two payments on one invoice that do not overpay it are instalments; an
+    overpayment is reported as same_invoice instead."""
+    if invoices is None:
+        return "missing_invoice", "There is no invoice data to show that each payment has its own invoice."
+    docs = []
+    for p in (prev, cur):
+        invoice = _id(p.get("invoice_id"))
+        if invoice is None or invoice not in invoices.index:
+            return "missing_invoice", f"Payment {p['payment_id']} has no invoice on file."
+        docs.append(invoices.loc[invoice])
+    if _id(prev["invoice_id"]) == _id(cur["invoice_id"]):
+        return None, "Both pay the same invoice without exceeding it, so they look like instalments."
+    first, second = docs
+    po_first, po_second = _id(first.get("po_id")), _id(second.get("po_id"))
+    if po_first is None or po_second is None:
+        return "missing_po", "At least one of the two invoices has no purchase order behind it."
+    if po_first == po_second:
+        billed = float(first["amount"]) + float(second["amount"])
+        ordered = po_amounts.get(po_first) if po_amounts is not None else None
+        if ordered is None or pd.isna(ordered) or billed > float(ordered) * (1 + MISMATCH_TOLERANCE):
+            limit = f" of {float(ordered):,.2f}" if ordered is not None and not pd.isna(ordered) else ""
+            return "same_po", (f"Both invoices bill purchase order {po_first}{limit}, together {billed:,.2f}.")
+    dates = (first.get("invoice_date"), second.get("invoice_date"))
+    if all(d is not None and not pd.isna(d) for d in dates) and pd.Timestamp(dates[0]) == pd.Timestamp(dates[1]):
+        return "same_invoice_date", (f"Both invoices are dated {pd.Timestamp(dates[0]).date()} under different "
+                                     "invoice numbers.")
+    return None, ("Each payment has its own invoice and purchase order, so it may be a genuine repeat order. "
+                  "Check that the goods or services were delivered twice.")
+
+
 def duplicate_payment(f: Frames) -> list[Finding]:
     """Three ways to pay twice, recorded in evidence.match:
     same_invoice    payments on one invoice add up to more than the invoice, whatever the gap
     rekeyed_invoice the same vendor's invoice entered again with a varied number (zeros, dashes, case)
-    same_amount     the same vendor and amount within 7 days, on different invoices"""
+    same_amount     the same vendor and amount within 7 days, on different invoices
+
+    A same_amount match is high only when evidence.link ties the two payments to one bill (an invoice
+    or PO missing, one PO over-billed, the same invoice date). When each payment has its own invoice and
+    PO it is a likely repeat order: it is kept, at medium severity, so it is visible but not queued."""
     payments = f["payments"].sort_values(["paid_at", "payment_id"])
     invoices = f.get("invoices")
+    pos = f.get("purchase_orders")
+    docs = invoices.drop_duplicates("invoice_id").set_index("invoice_id") if invoices is not None else None
+    po_amounts = (pos.drop_duplicates("po_id").set_index("po_id")["amount"]
+                  if pos is not None and {"po_id", "amount"} <= set(pos.columns) else None)
     found: dict[str, tuple[int, Finding]] = {}
 
-    def add(match: str, prev: dict, cur: dict, **extra) -> None:
+    def add(match: str, prev: dict, cur: dict, severity: str = "high", **extra) -> None:
         rank = DUPLICATE_MATCHES.index(match)
         if cur["payment_id"] in found and found[cur["payment_id"]][0] <= rank:
             return
         gap = cur["paid_at"] - prev["paid_at"]
-        found[cur["payment_id"]] = (rank, _finding("duplicate_payment", "high", "payment", cur["payment_id"], _evidence(
+        found[cur["payment_id"]] = (rank, _finding("duplicate_payment", severity, "payment", cur["payment_id"], _evidence(
             payment_id=cur["payment_id"], original_payment_id=prev["payment_id"], vendor_id=cur["vendor_id"],
             amount=cur["amount"], paid_at=cur["paid_at"], original_paid_at=prev["paid_at"],
             days_apart=round(gap.total_seconds() / 86400, 1), match=match, **extra)))
@@ -74,7 +124,9 @@ def duplicate_payment(f: Frames) -> list[Finding]:
         rows = group.to_dict("records")
         for prev, cur in zip(rows, rows[1:]):
             if cur["paid_at"] - prev["paid_at"] <= DUPLICATE_WINDOW:
-                add("same_amount", prev, cur)
+                link, reason = _same_amount_link(prev, cur, docs, po_amounts)
+                add("same_amount", prev, cur, "high" if link else "medium", link=link, reason=reason,
+                    invoice_id=_id(cur.get("invoice_id")), original_invoice_id=_id(prev.get("invoice_id")))
 
     if invoices is not None and len(invoices):
         billed = invoices.set_index("invoice_id")["amount"]

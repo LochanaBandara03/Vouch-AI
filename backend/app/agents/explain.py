@@ -4,7 +4,7 @@ TEMPLATES = {
     "duplicate_payment": {
         "same_amount": (
             "Payment {payment_id} to vendor {vendor_id} for {amount:,.2f} was made {days_apart} days after "
-            "{original_payment_id} for the same amount. It may be a duplicate."),
+            "{original_payment_id} for the same amount. {reason}"),
         "same_invoice": (
             "Payment {payment_id} ({amount:,.2f}) is a further payment against invoice {invoice_id}, already "
             "paid by {original_payment_id} {days_apart} days earlier. The invoice has now been paid more than "

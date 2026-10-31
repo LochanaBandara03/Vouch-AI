@@ -13,7 +13,9 @@
 >
 > Numbers below (93 labels, 0.87 / 0.96) describe the full target, not the current output. Current
 > output with `--hard`, seed 42, 600 POs: 51 labels, 120 negative records, duplicate_payment
-> precision 0.62, off_hours_posting precision 0.50, recall 1.00 everywhere.
+> precision 0.62, off_hours_posting precision 0.50, recall 1.00 everywhere. duplicate_payment's
+> false positives are repeat orders flagged `same_amount` at medium severity; in the review queue
+> (high only) its precision is 0.89 at seed 42, and 0.98 at `--pos 6000 --scale 10`.
 
 `generate.py` builds one fictional company's year of procure-to-pay activity,
 plants known problems, and writes an answer key. Default size (`--pos 1500`,
@@ -59,7 +61,7 @@ seed 42): about 13,500 rows across seven tables.
 | Case | Count | Why it is tricky |
 |---|---|---|
 | Monthly rent, exact 12,000.00 | 12 | round and repeating, so it must not be flagged as a round-sum payment |
-| Genuine repeat orders | 5 pairs | same vendor and amount within days on different invoices, so the duplicate rule flags them as possible duplicates and reviewers should reject them |
+| Genuine repeat orders | 5 pairs | same vendor and amount within days, each on its own PO and invoice. The duplicate rule still flags them (`same_amount`), but at medium severity, so they are not queued for review. If the two invoices happen to share a date (about 1 pair in 10-50), the match stays high and a reviewer should reject it |
 | Instalments | 6 invoices | one invoice paid in 2-3 parts, approved by someone whose limit covers the total, so not a split-payment breach |
 | Month-end weekend postings | 8 | the rule sees an out-of-hours posting, but Finance does this at close |
 | Delegated approvals | 8 | the log shows a different approver, with documented delegation |
