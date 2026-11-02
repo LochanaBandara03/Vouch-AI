@@ -4,6 +4,8 @@ from __future__ import annotations
 import logging
 import re
 
+from app.rules.statistical import population_line
+
 log = logging.getLogger(__name__)
 
 SYSTEM = """You write the closing report of a financial audit for a finance director.
@@ -17,6 +19,9 @@ Terms, used exactly:
 - Open: a medium or low finding that needs no review. Never call it pending.
 - Suppressed: a flagged finding that matched a reviewer's earlier "suppress similar" rejection. It was
   saved, not reviewed, and is neither open nor confirmed. State the count when it is above zero.
+- payment_outlier: a statistical outlier with a confidence below 1. Call it unusual, never an error or fraud.
+- Population tests: a test of all payments together, not a finding. If present, give it one bullet with its
+  class.
 
 Format, plain text:
 1. One opening sentence with the bottom line: records checked, findings flagged, findings confirmed.
@@ -39,7 +44,7 @@ Rules:
 _NUMBER = re.compile(r"\d[\d,]*\.?\d*")
 
 
-def template_report(summary: dict) -> str:
+def template_report(summary: dict, population: dict | None = None) -> str:
     lines = [
         f"**Audit complete.** **{summary['records']:,} records** checked, "
         f"**{summary['flagged']} findings** flagged, worth **${summary['value_flagged']:,.2f}**.",
@@ -55,14 +60,23 @@ def template_report(summary: dict) -> str:
         lines.append(f"- {rule}: {c['flagged']} flagged, {c['confirmed']} confirmed, {c['rejected']} rejected{extra}")
     if not summary["by_rule"]:
         lines.append("- none")
+    if line := population_line(population):
+        lines.append(f"**Population tests:** {line}")
     return "\n".join(lines)
 
 
+def _number(text: str) -> float:
+    """A number as written, normalised for comparison: 2 decimals, or 4 below 1 so a MAD such as 0.0017
+    is not rounded to 0 and any other small value cannot pass for it."""
+    value = float(text.rstrip(".,").replace(",", ""))
+    return round(value, 4) if abs(value) < 1 else round(value, 2)
+
+
 def _numbers(text: str) -> set[float]:
-    return {round(float(n.rstrip(".,").replace(",", "")), 2) for n in _NUMBER.findall(text)}
+    return {_number(n) for n in _NUMBER.findall(text)}
 
 
-def _facts(summary: dict, top_findings: list[dict]) -> str:
+def _facts(summary: dict, top_findings: list[dict], population: dict | None = None) -> str:
     lines = [
         f"Records checked: {summary['records']}",
         f"Findings flagged: {summary['flagged']}, value ${summary['value_flagged']:,.2f}",
@@ -80,17 +94,19 @@ def _facts(summary: dict, top_findings: list[dict]) -> str:
         f"- {t['rule_id']}, {t['severity']}, {t['record_id']}, status {t['status']}: {t['explanation']}"
         for t in top_findings
     ]
+    if line := population_line(population):
+        lines.append(f"Population tests: {line}")
     return "\n".join(lines)
 
 
-def write_report(llm, summary: dict, top_findings: list[dict]) -> str:
+def write_report(llm, summary: dict, top_findings: list[dict], population: dict | None = None) -> str:
     """LLM summary, or the template if there is no LLM, it fails, or it cites a number
-    that is not in the facts it was given."""
-    fallback = template_report(summary)
+    that is not in the facts it was given. `population` is the Benford result (statistical.benford)."""
+    fallback = template_report(summary, population)
     if llm is None:
         return fallback
     try:
-        facts = _facts(summary, top_findings)
+        facts = _facts(summary, top_findings, population)
         text = str(llm.invoke([("system", SYSTEM), ("human", facts)]).content).strip()
         if not text:
             return fallback

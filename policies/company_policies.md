@@ -492,6 +492,25 @@ Common warning signs include a vendor with no orders, payments just under a limi
 an approver who is also the creator, changes to bank details just before a payment, and postings at night
 or at weekends. Employees report these when they see them.
 
+### 10.4 Unusual payments
+A payment that differs markedly from the company's normal pattern is examined before the period closes.
+Signs include an amount far above the vendor's usual amount or a large share of the approver's limit, a
+payment soon after the vendor was created, and unusual timing. Internal Audit uses a statistical outlier
+test on all payments to find them. An outlier is a reason to look, not proof of an error.
+Rules: payment_outlier
+
+### 10.5 Following up an unusual payment
+The reviewer of an unusual payment checks that it has an approved order, a matching invoice, evidence of
+delivery and an approver within their limit. If all are in order the outcome is recorded with the reason.
+If any is missing the payment is treated as a control exception under 11.1 and escalated under 11.4.
+Rules: payment_outlier
+
+### 10.6 Tests of the whole payment population
+Internal Audit also tests the payment population as a whole, for example the leading digits of amounts
+against Benford's law. Such a test points to a population that may contain invented or altered amounts;
+it does not identify any single payment, so its result is reported as a whole and followed up by
+sampling.
+
 ## 11. Monitoring and records
 
 ### 11.1 Exceptions
