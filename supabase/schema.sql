@@ -256,7 +256,7 @@ create index agent_steps_run_idx on agent_steps (run_id, id);
 -- Row Level Security -------------------------------------------------------
 -- The backend connects as the database owner and scopes every query itself.
 -- Browser-readable policies exist only for what the UI reads directly or
--- needs for Realtime. Raw financial tables and policy_chunks have none.
+-- needs for Realtime. Raw financial tables have none. Policy embeddings live in Chroma, not here.
 
 alter table organizations    enable row level security;
 alter table profiles         enable row level security;
@@ -273,7 +273,6 @@ alter table findings         enable row level security;
 alter table risk_models      enable row level security;
 alter table suppressions     enable row level security;
 alter table agent_steps      enable row level security;
-alter table policy_chunks    enable row level security;
 
 create policy org_read on organizations for select using (id = current_org());
 create policy org_read on profiles      for select using (org_id = current_org());

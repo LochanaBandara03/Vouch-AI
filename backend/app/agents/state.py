@@ -13,5 +13,6 @@ class AuditState(TypedDict, total=False):
     # detector
     findings_count: int
     review_required: int
+    population: dict      # the Benford population test result (never a finding), for the report
     # reporter
     summary: dict

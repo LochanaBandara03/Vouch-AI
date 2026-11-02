@@ -9,13 +9,23 @@ from app.agents.explain import explain
 from app.agents.planner import plan_audit
 from app.agents.reporter import write_report
 from app.agents.state import AuditState
-from app.rules.financial import run_rules
+from app.rules import statistical
+from app.rules.financial import is_statistical, ordered_checks, run_rules
 from app.services.store import Store
 from app.services.suppressions import add_posters, apply_suppressions
 from app.triage.model import load, model_reasons
 from app.triage.prior import attach_prior_reasons
 from app.triage.reasons import reasons
 from app.triage.score import score_findings
+
+
+def population_tests(frames) -> dict:
+    """The Benford population test (rules/statistical.py). A population result, never a finding. Any error
+    gives status 'failed' and never stops the audit."""
+    try:
+        return statistical.benford(frames)
+    except Exception as exc:  # noqa: BLE001
+        return {"test": "benford_first_two_digits", "status": "failed", "note": f"failed: {type(exc).__name__}"}
 
 
 def attach_triage(findings: list[dict], frames) -> str:
@@ -110,10 +120,20 @@ def build_graph(store: Store, checkpointer, llm=None, embedder=None, index=None)
         frames = store.load_frames(state["dataset_id"], org_id)
         store.add_step(run_id, org_id, "detector", "load", {"rows": {t: len(df) for t, df in frames.items()}})
         findings = []
-        for rule_id in state["checks"]:  # one step per rule, so the run page can show live progress
+        # One step per rule, so the run page can show live progress. Statistical rules run last and drop
+        # payments a deterministic rule of this run already flagged.
+        for rule_id in ordered_checks(state["checks"]):
             found = run_rules(frames, [rule_id])
-            store.add_step(run_id, org_id, "detector", "rule", {"rule_id": rule_id, "findings": len(found)})
+            detail = {"rule_id": rule_id, "findings": len(found)}
+            if is_statistical(rule_id):
+                found, dropped = statistical.dedupe_outliers(found, findings)
+                detail.update(findings=len(found), outliers=len(found) + dropped, deduplicated=dropped,
+                              review_required=sum(f["requires_review"] for f in found),
+                              note=statistical.skip_note(frames))
+            store.add_step(run_id, org_id, "detector", "rule", detail)
             findings.extend(found)
+        population = population_tests(frames)
+        store.add_step(run_id, org_id, "statistics", "benford", population)
         for f in findings:
             f["explanation"] = explain(f)
         triage = attach_triage(findings, frames)
@@ -126,7 +146,7 @@ def build_graph(store: Store, checkpointer, llm=None, embedder=None, index=None)
                        {"findings": len(findings), "review_required": review, "triage": triage,
                         "triage_model": ranking,
                         "suppressions": suppression, "prior": prior})
-        return {"findings_count": len(findings), "review_required": review}
+        return {"findings_count": len(findings), "review_required": review, "population": population}
 
     def compliance(state: AuditState):
         run_id, org_id = state["run_id"], state["org_id"]
@@ -159,7 +179,8 @@ def build_graph(store: Store, checkpointer, llm=None, embedder=None, index=None)
         store.set_status(run_id, "reporting", "reporter")
         summary = store.summary(run_id)
         store.add_step(run_id, org_id, "reporter", "summarise", {"model": llm is not None})
-        report = write_report(llm, summary, store.top_findings(run_id) if llm is not None else [])
+        report = write_report(llm, summary, store.top_findings(run_id) if llm is not None else [],
+                              state.get("population"))
         store.add_step(run_id, org_id, "reporter", "report", summary)
         store.complete(run_id, summary, report)
         return {"summary": summary}

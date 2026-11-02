@@ -1,12 +1,13 @@
-"""Deterministic audit rules.
+"""Audit rules and the RULES registry.
 
-Each rule takes the dataset frames and returns findings with evidence. To add a
-rule, write a function and register it in RULES, then add an explanation
-template in agents/explain.py.
+Each rule takes the dataset frames and returns findings with evidence. The deterministic rules live
+in this module; the statistical rule (payment_outlier, a seeded Isolation Forest) lives in
+rules/statistical.py. Both are registered in RULES, and only code registered there creates findings.
+To add a rule, write a function and register it in RULES, then add an explanation template in
+agents/explain.py and a clause with a `Rules:` line in policies/company_policies.md.
 """
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass
 from datetime import timedelta
@@ -14,28 +15,11 @@ from typing import Callable
 
 import pandas as pd
 
-Frames = dict[str, pd.DataFrame]
-Finding = dict
+from app.rules import statistical
+from app.rules.base import Finding, Frames, _evidence, _finding  # noqa: F401  (re-exported for callers)
 
 DUPLICATE_WINDOW = timedelta(days=7)
 MISMATCH_TOLERANCE = 0.05
-
-
-def _evidence(**values) -> dict:
-    """JSON-safe evidence: timestamps become ISO strings, numpy scalars become Python."""
-    return json.loads(json.dumps(values, default=lambda v: v.isoformat() if hasattr(v, "isoformat") else v.item()))
-
-
-def _finding(rule_id: str, severity: str, record_type: str, record_id: str, evidence: dict) -> Finding:
-    return {
-        "rule_id": rule_id,
-        "severity": severity,
-        "record_type": record_type,
-        "record_id": str(record_id),
-        "evidence": evidence,
-        "confidence": 1.0,
-        "requires_review": severity == "high",
-    }
 
 
 def _invoice_key(number) -> str:
@@ -369,6 +353,9 @@ class Rule:
     description: str
     severity: str
     run: Callable[[Frames], list[Finding]]
+    # "deterministic": fixed logic, confidence 1.0. "statistical": a seeded model, confidence below 1.0,
+    # run after every deterministic rule and deduplicated against their payments (see run_rules).
+    kind: str = "deterministic"
 
 
 RULES: dict[str, Rule] = {r.id: r for r in [
@@ -390,12 +377,32 @@ RULES: dict[str, Rule] = {r.id: r for r in [
          "medium", approval_log_mismatch),
     Rule("approval_after_payment", "Payment approval logged after the payment was made", "medium", approval_after_payment),
     Rule("employee_vendor_match", "Paid vendor whose bank account is also an employee's", "high", employee_vendor_match),
+    Rule("payment_outlier",
+         "Statistical outlier: a payment whose amount, timing, vendor history or share of the approver's limit is "
+         "unusual for this dataset (seeded Isolation Forest, confidence below 1.0, needs 300 or more payments)",
+         "medium", statistical.payment_outlier, kind="statistical"),
 ]}
 
 
+def is_statistical(rule_id: str) -> bool:
+    rule = RULES.get(rule_id)
+    return rule is not None and rule.kind == "statistical"
+
+
+def ordered_checks(checks: list[str]) -> list[str]:
+    """Known checks, deterministic ones first in the order given, then statistical ones, so a statistical
+    rule can be deduplicated against every deterministic finding of the same run."""
+    known = [c for c in dict.fromkeys(checks) if c in RULES]
+    return [c for c in known if not is_statistical(c)] + [c for c in known if is_statistical(c)]
+
+
 def run_rules(frames: Frames, checks: list[str] | None = None) -> list[Finding]:
+    """Run the checks (every rule when None). Statistical findings on a payment that a deterministic rule
+    in this call already flagged are dropped (statistical.dedupe_outliers)."""
     findings: list[Finding] = []
-    for rule_id in checks or RULES:
-        if rule_id in RULES:
-            findings.extend(RULES[rule_id].run(frames))
+    for rule_id in ordered_checks(list(checks or RULES)):
+        found = RULES[rule_id].run(frames)
+        if is_statistical(rule_id):
+            found, _ = statistical.dedupe_outliers(found, findings)
+        findings.extend(found)
     return findings

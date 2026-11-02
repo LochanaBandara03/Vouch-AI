@@ -79,6 +79,7 @@ class Dataset:
     labels: pd.DataFrame      # real anomalies: anomaly_id, rule_id, record_type, record_id, note
     negatives: pd.DataFrame   # legitimate look-alikes: kind, rule_id, record_type, record_id, expected, note
     planted: dict[str, int]   # what was actually planted, by rule and by negative kind
+    population: pd.DataFrame | None = None  # population tests: test, fabricated, eligible, expected_class, note
 
 
 def _business_time(rng: random.Random, day: datetime) -> datetime:
@@ -89,8 +90,25 @@ def _business_time(rng: random.Random, day: datetime) -> datetime:
     return day + timedelta(hours=rng.randint(9, 16), minutes=rng.randint(0, 59))
 
 
+AMOUNT_MU = 8.0       # median amount e**8, about 2,981
+AMOUNT_SIGMA = 1.3    # was 0.9; widened so clean data passes the Benford population test (see DATASET.md)
+AMOUNT_RANGE = (200.0, 60_000.0)
+
+# Population-level option (--fabricated N): invented amounts drawn uniformly from this range, each on its
+# own clean chain. Invented numbers crowd the high first digits; the Benford test should catch them.
+FABRICATED_RANGE = (5_000.0, 9_999.99)
+
+
 def _amount(rng: random.Random) -> float:
-    value = min(max(rng.lognormvariate(8.0, 0.9), 200), 60_000)
+    """A lognormal amount. Values outside AMOUNT_RANGE are moved by powers of ten, not clipped: clipping
+    piles amounts on 200 and 60,000 and breaks the leading-digit distribution, a power of ten keeps the
+    leading digits, and neither draws extra random numbers."""
+    value = rng.lognormvariate(AMOUNT_MU, AMOUNT_SIGMA)
+    low, high = AMOUNT_RANGE
+    while value < low:
+        value *= 10
+    while value > high:
+        value /= 10
     value = round(value, 2)
     return value + 0.37 if value == int(value) else value
 
@@ -102,7 +120,11 @@ def generate(pos: int = 600, seed: int = 42) -> tuple[dict[str, pd.DataFrame], p
 
 
 def build(pos: int = 600, seed: int = 42, counts: dict[str, int] | None = None,
-          negatives: dict[str, int] | None = None) -> Dataset:
+          negatives: dict[str, int] | None = None, fabricated: int = 0) -> Dataset:
+    """`fabricated` plants that many invented amounts (FABRICATED_RANGE) on their own clean chains. They are
+    a population anomaly, not a record one: no label, and Dataset.population records the expected class."""
+    if fabricated < 0:
+        raise ValueError("fabricated must be 0 or more")
     counts = {**DEFAULT_COUNTS, **(counts or {})}
     neg = {kind: 0 for kind in NEGATIVE_KINDS}
     neg.update(negatives or {})
@@ -410,6 +432,13 @@ def build(pos: int = 600, seed: int = 42, counts: dict[str, int] | None = None,
                       _business_time(rng, datetime(YEAR, rng.randint(2, 11), rng.randint(1, 28))))
         label("employee_vendor_match", "vendor", vendors[-1]["vendor_id"], "vendor paid into an employee's bank account")
 
+    # Fabricated amounts: drawn only when asked for, so data without the option is unchanged.
+    for _ in range(fabricated):
+        amount = round(rng.uniform(*FABRICATED_RANGE), 2)
+        amount = amount + 0.37 if amount == int(amount) else amount
+        new_chain(rng.choice(vendors[:60])["vendor_id"], amount, rng.choice(creators),
+                  _business_time(rng, datetime(YEAR, rng.randint(1, 12), rng.randint(1, 28))))
+
     # Log-based anomalies and negatives are drawn last, once every payment exists, so a planted
     # bank change cannot be followed by an unplanned payment to the same vendor.
     vendor_by_id = {v["vendor_id"]: v for v in vendors}
@@ -534,16 +563,35 @@ def build(pos: int = 600, seed: int = 42, counts: dict[str, int] | None = None,
         "recurring_rent": min(neg["recurring_rent"], 12),
         "late_evening_logins": neg["late_evening_logins"],
         "delegated_approvals": len(delegated), "legitimate_bank_changes": neg["legitimate_bank_changes"],
+        "fabricated": fabricated,
     })
-    return Dataset(frames, answer_key, negatives_key, planted)
+    eligible = int((frames["payments"]["amount"] >= BENFORD_FLOOR).sum())
+    if eligible < BENFORD_MIN:
+        expected, note = "skipped", f"fewer than {BENFORD_MIN:,} payments of 10 or more"
+    elif fabricated:
+        expected, note = "nonconforming", f"{fabricated} invented amounts from {FABRICATED_RANGE[0]:,.0f} to {FABRICATED_RANGE[1]:,.2f}"
+    else:
+        expected, note = "close or acceptable", "no fabricated amounts"
+    population = pd.DataFrame([("benford_first_two_digits", fabricated, eligible, expected, note)],
+                              columns=["test", "fabricated", "eligible_payments", "expected_class", "note"])
+    return Dataset(frames, answer_key, negatives_key, planted, population)
+
+
+# The Benford test's own limits (backend/app/rules/statistical.py), repeated so the generator stays standalone.
+BENFORD_FLOOR = 10.0
+BENFORD_MIN = 1000
 
 
 def write(data: Dataset, out: Path) -> None:
+    """Upload tables plus private files: labels.csv, negatives.csv, and population.csv when amounts were
+    fabricated. The upload reads only its own table names, so the private files are never loaded."""
     out.mkdir(parents=True, exist_ok=True)
     for name, df in data.frames.items():
         df.to_csv(out / f"{name}.csv", index=False)
     data.labels.to_csv(out / "labels.csv", index=False)
     data.negatives.to_csv(out / "negatives.csv", index=False)
+    if data.population is not None and int(data.population["fabricated"].sum()):
+        data.population.to_csv(out / "population.csv", index=False)
 
 
 def main() -> None:
@@ -553,15 +601,18 @@ def main() -> None:
     parser.add_argument("--hard", action="store_true", help="plant hard negatives")
     parser.add_argument("--scale", type=int, default=1,
                         help="multiply the planted anomalies and hard negatives, to keep their density when --pos grows")
+    parser.add_argument("--fabricated", type=int, default=0,
+                        help="plant N invented amounts (5,000-9,999.99) for the Benford test; writes population.csv")
     parser.add_argument("--out", default="out")
     args = parser.parse_args()
 
     counts = {rule: n * args.scale for rule, n in DEFAULT_COUNTS.items()}
     negatives = {kind: n * args.scale for kind, n in HARD_DEFAULTS.items()} if args.hard else None
-    data = build(args.pos, args.seed, counts=counts, negatives=negatives)
+    data = build(args.pos, args.seed, counts=counts, negatives=negatives, fabricated=args.fabricated)
     write(data, Path(args.out))
     rows = sum(len(d) for d in data.frames.values())
-    print(f"wrote {rows} rows, {len(data.labels)} labels and {len(data.negatives)} negatives to {args.out}/")
+    extra = f", {args.fabricated} fabricated amounts (population.csv)" if args.fabricated else ""
+    print(f"wrote {rows} rows, {len(data.labels)} labels and {len(data.negatives)} negatives{extra} to {args.out}/")
 
 
 if __name__ == "__main__":

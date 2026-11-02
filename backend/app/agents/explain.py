@@ -46,6 +46,10 @@ TEMPLATES = {
     "employee_vendor_match": (
         "Vendor {vendor_id} is paid into a bank account ending {account_ending}, which is also the account of "
         "employee {employee_id}. The vendor received {payment_count} payments totalling {total_paid:,.2f}."),
+    "payment_outlier": (
+        "Payment {payment_id} to vendor {vendor_id} ({amount:,.2f}) is unusual compared with the other "
+        "{payments} payments in this dataset: {reason}. This is a statistical outlier with confidence "
+        "{confidence:.2f}, not a rule breach."),
 }
 
 
