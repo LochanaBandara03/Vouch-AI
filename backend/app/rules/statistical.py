@@ -188,7 +188,7 @@ class OutlierResult:
 def detect_outliers(frames: Frames) -> OutlierResult:
     """Every Isolation Forest outlier among the payments, before deduplication. Deterministic."""
     payments = frames.get("payments")
-    n = 0 if payments is None else int(payments["payment_id"].nunique())
+    n = 0 if payments is None or "payment_id" not in payments else int(payments["payment_id"].nunique())
     if n < MIN_PAYMENTS:
         return OutlierResult(note=f"Skipped: {n} payments, the outlier model needs at least {MIN_PAYMENTS}.",
                              payments=n)
@@ -233,7 +233,7 @@ def payment_outlier(frames: Frames) -> list[Finding]:
 def skip_note(frames: Frames) -> str | None:
     """The step note when the outlier model does not run, else None. Cheap: counts payments only."""
     payments = frames.get("payments")
-    n = 0 if payments is None else int(payments["payment_id"].nunique())
+    n = 0 if payments is None or "payment_id" not in payments else int(payments["payment_id"].nunique())
     return None if n >= MIN_PAYMENTS else f"Skipped: {n} payments, the outlier model needs at least {MIN_PAYMENTS}."
 
 

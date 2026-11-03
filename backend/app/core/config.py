@@ -10,6 +10,8 @@ class Settings(BaseSettings):
     supabase_jwt_secret: str | None = None  # only for legacy HS256 projects
     llm_model: str | None = None  # LangChain init_chat_model string, e.g. "groq:llama-3.3-70b-versatile"
     groq_api_key: str | None = None
+    judge_model: str | None = None  # offline judge only (data_gen/judge.py); defaults to a model unlike llm_model
+    challenge_max_llm: int = 20  # pending findings per run the challenge agents use the model for; 0 = rules only
     chroma_path: str = "data/chroma"  # policy index on local disk, relative to the backend folder
     cors_origins: list[str] = ["http://localhost:3000"]
 

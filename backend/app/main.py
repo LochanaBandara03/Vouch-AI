@@ -23,7 +23,8 @@ async def lifespan(app: FastAPI):
     checkpointer.setup()
     app.state.pool = pool
     app.state.graph = build_graph(PgStore(pool), checkpointer, get_llm(settings.llm_model, settings.groq_api_key),
-                                  embedder=Embedder(), index=PolicyIndex(settings.chroma_path))
+                                  embedder=Embedder(), index=PolicyIndex(settings.chroma_path),
+                                  challenge_max_llm=settings.challenge_max_llm)
     yield
     pool.close()
 

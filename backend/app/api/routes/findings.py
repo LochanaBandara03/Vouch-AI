@@ -31,6 +31,24 @@ def review_queue(user: CurrentUser = Depends(get_current_user), pool: Connection
             f"order by {order}", (user.org_id,)).fetchall()
 
 
+CHALLENGE_SQL = (
+    "select finding_id, rule_id, recommendation, reasoning, evidence, arguments, mode, model, guard, created_at "
+    "from finding_challenges where finding_id = %s and org_id = %s")
+
+
+@router.get("/{finding_id}/challenge")
+def challenge(finding_id: UUID, user: CurrentUser = Depends(get_current_user),
+              pool: ConnectionPool = Depends(get_pool)):
+    """The advisory evidence pack, skeptic arguments and recommendation for one finding. Advice only: the
+    finding's status is decided by the reviewer. 404 when the finding has none (not high risk, or the run
+    predates the challenge stage)."""
+    with pool.connection() as conn:
+        row = conn.execute(CHALLENGE_SQL, (finding_id, user.org_id)).fetchone()
+    if row is None:
+        raise HTTPException(404, "No challenge for this finding")
+    return {**row, "advisory": True}
+
+
 @router.post("/{finding_id}/review")
 def review(finding_id: UUID, body: Review, background: BackgroundTasks, request: Request,
            user: CurrentUser = Depends(require_role("admin", "reviewer")),

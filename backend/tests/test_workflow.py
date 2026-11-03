@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "data_gen"))
 from generate import generate  # noqa: E402
 
 from app.agents.graph import build_graph  # noqa: E402
-from app.rules.financial import RULES  # noqa: E402
+from app.rules.financial import RULES, is_statistical  # noqa: E402
 from app.services.lifecycle import check_transition  # noqa: E402
 from app.services.store import status_for, summarize  # noqa: E402
 
@@ -55,6 +55,12 @@ class FakeStore:
     def save_policy_refs(self, run_id, refs):
         self.policy_refs = refs
 
+    def challenge_candidates(self, run_id, org_id):
+        return [dict(f) for f in self.findings if f["status"] == "pending_review"]
+
+    def save_challenges(self, run_id, org_id, rows):
+        self.challenges = {r["finding_id"]: r for r in rows}
+
 
 @pytest.fixture
 def setup():
@@ -72,7 +78,9 @@ def test_pauses_for_review_then_completes(setup):
 
     assert graph.get_state(config).next == ("review_gate",)
     assert store.status == "awaiting_review"
-    assert len(store.findings) == len(labels)
+    # Labelled anomalies come from the deterministic rules. The statistical layer may add unlabelled outliers.
+    rule_findings = [f for f in store.findings if not is_statistical(f["rule_id"])]
+    assert len(rule_findings) == len(labels)
 
     pending = [f for f in store.findings if f["status"] == "pending_review"]
     assert pending
@@ -123,3 +131,14 @@ def test_compliance_cites_every_finding_before_review(setup):
     assert store.steps.index(("compliance", "cite")) < store.steps.index(("review_gate", "Paused"))
     assert set(store.policy_refs) == {f["id"] for f in store.findings}
     assert all(store.policy_refs[f["id"]] for f in store.findings)
+
+
+def test_challenge_advises_on_every_pending_finding_before_review(setup):
+    store, graph, state, config, _ = setup
+    graph.invoke(state, config)
+
+    steps = store.steps
+    assert steps.index(("compliance", "cite")) < steps.index(("challenge", "advise")) < steps.index(("review_gate", "Paused"))
+    pending = {f["id"] for f in store.findings if f["status"] == "pending_review"}
+    assert set(store.challenges) == pending
+    assert {r["recommendation"] for r in store.challenges.values()} == {"unsure"}  # no model: always unsure

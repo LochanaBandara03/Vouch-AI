@@ -91,10 +91,10 @@ export default function AuditsDashboard() {
         ) : (
           <ul className="space-y-3">
             {rules.map((r) => (
-              <li key={r.rule_id} className="grid grid-cols-1 items-center gap-1 text-sm sm:grid-cols-[13rem_1fr_auto] sm:gap-4">
+              <li key={`${r.rule_id}:${r.severity}`} className="grid grid-cols-1 items-center gap-1 text-sm sm:grid-cols-[13rem_1fr_auto] sm:gap-4">
                 <span className="truncate font-medium">{r.rule_id}</span>
                 <div className="h-3 overflow-hidden rounded-full bg-sage-soft" role="img"
-                  aria-label={`${r.rule_id}: ${r.count} findings`}>
+                  aria-label={`${r.rule_id}, ${r.severity}: ${r.count} findings`}>
                   <div className="h-full rounded-full bg-ink" style={{ width: `${(r.count / max) * 100}%` }} />
                 </div>
                 <span className="flex items-center gap-2">

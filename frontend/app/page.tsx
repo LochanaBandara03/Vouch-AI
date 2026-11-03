@@ -1,6 +1,7 @@
 import Link from "next/link";
 import Logo from "@/components/Logo";
-
+import FindingDemo from "@/components/FindingDemo";
+import RuleScan from "@/components/RuleScan";
 const STEPS = [
   { n: "01", title: "Upload", body: "Drop in purchase orders, invoices, payments, journal entries, plus employees and vendors as CSVs." },
   { n: "02", title: "Plan", body: "A planner agent picks the checks that fit your audit scope. With no scope given, all checks run." },
@@ -53,32 +54,6 @@ function Button({ href, children, tone = "dark" }: { href: string; children: Rea
   );
 }
 
-function FindingCard() {
-  return (
-    <div className="mx-auto w-full max-w-xl rounded-[2rem] border border-ink/15 bg-paper p-6 text-left shadow-[0_30px_60px_-30px_rgba(15,42,36,0.35)]">
-      <div className="flex flex-wrap items-center gap-3 text-sm">
-        <span className="rounded-full bg-ink px-3 py-1 text-xs font-medium text-mist">High</span>
-        <span className="text-xs uppercase tracking-wider text-muted">Sample finding</span>
-        <span className="font-medium">duplicate_payment</span>
-        <span className="ml-auto text-muted">PAY00612</span>
-      </div>
-      <p className="mt-4 font-serif text-2xl leading-snug">
-        Payment PAY00612 to vendor V014 for 4,820.55 was made 3 days after PAY00598 for the same amount.
-      </p>
-      <dl className="mt-5 grid grid-cols-3 gap-3 rounded-2xl bg-mist p-4 text-sm">
-        <div><dt className="text-muted">Vendor</dt><dd className="font-medium">V014</dd></div>
-        <div><dt className="text-muted">Amount</dt><dd className="font-medium">4,820.55</dd></div>
-        <div><dt className="text-muted">Days apart</dt><dd className="font-medium">3.0</dd></div>
-      </dl>
-      <div className="mt-5 flex flex-wrap items-center gap-2" aria-hidden="true">
-        <span className="rounded-full bg-ink px-5 py-2 text-sm font-medium text-mist">Confirm</span>
-        <span className="rounded-full border border-ink/25 px-5 py-2 text-sm font-medium">Reject</span>
-        <span className="ml-auto self-center text-xs text-muted">Waiting for a reviewer</span>
-      </div>
-    </div>
-  );
-}
-
 export default function Landing() {
   return (
     <div className="overflow-x-hidden">
@@ -115,7 +90,7 @@ export default function Landing() {
             How it works
           </Link>
         </div>
-        <div className="mt-20"><FindingCard /></div>
+        <div className="mt-20"><FindingDemo /></div>
       </header>
 
       <section className="mx-auto max-w-6xl px-6">
@@ -130,6 +105,21 @@ export default function Landing() {
               <p className="mt-4 text-ink/70">{small}</p>
             </div>
           ))}
+        </div>
+      </section>
+
+      <section className="mx-auto max-w-6xl px-6 pt-28">
+        <div className="grid items-center gap-10 md:grid-cols-5">
+          <div className="md:col-span-2">
+            <h2 className="text-5xl leading-[1] md:text-6xl">
+              Every row gets <em>checked.</em>
+            </h2>
+            <p className="mt-6 max-w-md text-lg text-ink/70">
+              Each record passes through every check. Rows that trip a rule keep the evidence that flagged them,
+              and high-severity ones wait for a person.
+            </p>
+          </div>
+          <div className="md:col-span-3"><RuleScan /></div>
         </div>
       </section>
 

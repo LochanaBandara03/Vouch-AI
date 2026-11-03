@@ -240,6 +240,27 @@ create table suppressions (
 );
 create index suppressions_org_rule_idx on suppressions (org_id, rule_id);
 
+-- Advisory evidence-and-challenge rows, one per high-risk finding (agents/challenge.py). The agents never
+-- write to findings; this is advice for the reviewer. Keep in step with migrations/008_finding_challenges.sql.
+create table finding_challenges (
+  id             uuid primary key default gen_random_uuid(),
+  finding_id     uuid not null unique references findings (id) on delete cascade,
+  run_id         uuid not null references audit_runs (id) on delete cascade,
+  org_id         uuid not null references organizations (id),
+  rule_id        text not null,
+  recommendation text not null check (recommendation in ('likely_true', 'likely_false_positive', 'unsure')),
+  reasoning      text not null,
+  evidence       jsonb not null default '{}',
+  arguments      jsonb not null default '[]',
+  mode           text not null check (mode in ('llm', 'rules')),
+  model          text,
+  guard          text,
+  trace          jsonb not null default '{}',
+  created_at     timestamptz not null default now()
+);
+create index finding_challenges_run_idx on finding_challenges (run_id);
+create index finding_challenges_org_idx on finding_challenges (org_id);
+
 -- Append-only trace of every agent action.
 create table agent_steps (
   id         bigint generated always as identity primary key,
@@ -272,6 +293,7 @@ alter table audit_runs       enable row level security;
 alter table findings         enable row level security;
 alter table risk_models      enable row level security;
 alter table suppressions     enable row level security;
+alter table finding_challenges enable row level security;
 alter table agent_steps      enable row level security;
 
 create policy org_read on organizations for select using (id = current_org());
@@ -281,6 +303,7 @@ create policy org_read on audit_runs    for select using (org_id = current_org()
 create policy org_read on findings      for select using (org_id = current_org());
 create policy org_read on agent_steps   for select using (org_id = current_org());
 create policy org_read on suppressions  for select using (org_id = current_org());
+create policy org_read on finding_challenges for select using (org_id = current_org());
 
 -- Realtime ---------------------------------------------------------------
 

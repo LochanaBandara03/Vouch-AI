@@ -10,6 +10,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from app.services import risk_models, suppressions
+from app.services.evidence import PgEvidenceSource
 from app.services.lifecycle import IllegalTransition, sources_for
 from app.services.tables import TABLES
 
@@ -71,6 +72,11 @@ class Store(Protocol):
     # def active_risk_model(self, org_id: str) -> dict | None: ...
     # Optional: a store without it (a test fake) means no reviewer prior. See graph.attach_prior.
     # def reviewed_labels(self, org_id: str) -> list[dict]: ...
+    # Optional, all three: a store without the first two skips the challenge stage (graph.challenge).
+    # Without evidence_source the stage reads load_frames through services.evidence.FrameEvidenceSource.
+    # def challenge_candidates(self, run_id: str, org_id: str) -> list[dict]: ...
+    # def save_challenges(self, run_id: str, org_id: str, rows: list[dict]) -> None: ...
+    # def evidence_source(self, dataset_id: str, org_id: str) -> EvidenceSource: ...
 
 
 class PgStore:
@@ -174,6 +180,39 @@ class PgStore:
             cur.executemany(
                 "update findings set policy_refs = %s where id = %s and run_id = %s",
                 [(Jsonb(cites), finding_id, run_id) for finding_id, cites in refs.items()])
+
+    def challenge_candidates(self, run_id, org_id):
+        """The run's pending_review findings, highest risk first, for the challenge stage. Read only."""
+        with self.pool.connection() as conn:
+            return conn.execute(CHALLENGE_CANDIDATES_SQL, (run_id, org_id)).fetchall()
+
+    def evidence_source(self, dataset_id, org_id):
+        return PgEvidenceSource(self.pool, org_id, dataset_id)
+
+    def save_challenges(self, run_id, org_id, rows):
+        """Advisory rows only; findings are not touched. The insert selects the finding by id, run and org,
+        so a row can only attach to a finding of this run and organisation. Re-running upserts."""
+        with self.pool.connection() as conn, conn.cursor() as cur:
+            cur.executemany(SAVE_CHALLENGE_SQL, [
+                (r["recommendation"], r["reasoning"], Jsonb(r["evidence"]), Jsonb(r["arguments"]), r["mode"],
+                 r.get("model"), r.get("guard"), Jsonb(r.get("trace") or {}), r["finding_id"], run_id, org_id)
+                for r in rows])
+
+
+CHALLENGE_CANDIDATES_SQL = (
+    "select id, rule_id, severity, record_type, record_id, evidence, explanation, risk_score, status "
+    "from findings where run_id = %s and org_id = %s and status = 'pending_review' "
+    "order by risk_score desc, id")
+
+SAVE_CHALLENGE_SQL = (
+    "insert into finding_challenges (finding_id, run_id, org_id, rule_id, recommendation, reasoning, evidence, "
+    "arguments, mode, model, guard, trace) "
+    "select f.id, f.run_id, f.org_id, f.rule_id, %s, %s, %s, %s, %s, %s, %s, %s from findings f "
+    "where f.id = %s and f.run_id = %s and f.org_id = %s "
+    "on conflict (finding_id) do update set recommendation = excluded.recommendation, "
+    "reasoning = excluded.reasoning, evidence = excluded.evidence, arguments = excluded.arguments, "
+    "mode = excluded.mode, model = excluded.model, guard = excluded.guard, trace = excluded.trace, "
+    "created_at = now()")
 
 
 REVIEWED_LABELS_SQL = (

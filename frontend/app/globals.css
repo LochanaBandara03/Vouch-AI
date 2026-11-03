@@ -65,7 +65,54 @@ html {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: none; }
 }
+/* Evidence highlight on the sample finding: sweeps lime when confirmed, strikes through when rejected. */
+.mark-hl {
+  background-color: transparent;
+  color: inherit;
+  padding: 0 0.1em;
+  background-repeat: no-repeat;
+  background-image: linear-gradient(var(--color-lime), var(--color-lime));
+  background-size: 0% 100%;
+  background-position: 0 0;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.mark-hl[data-state="confirmed"] {
+  background-size: 100% 100%;
+}
+.mark-hl[data-state="rejected"] {
+  color: var(--color-muted);
+  background-image: linear-gradient(var(--color-muted), var(--color-muted));
+  background-size: 100% 2px;
+  background-position: 0 58%;
+}
+.ev-chip {
+  display: inline-block;
+  border-radius: 0.5rem;
+  padding: 0 0.4rem;
+  margin-left: -0.4rem;
+}
+[data-decision="confirmed"] .ev-chip {
+  background-color: var(--color-lime);
+}
 @media (prefers-reduced-motion: no-preference) {
+  .mark-hl { transition: background-size 0.7s cubic-bezier(0.65, 0, 0.35, 1) 0.1s, color 0.3s ease 0.3s; }
+  .ev-chip { transition: background-color 0.4s ease; }
+  [data-decision="confirmed"] .ev-chip { transition-delay: 0.7s; }
+  [data-decision="confirmed"] div:nth-child(3) .ev-chip { transition-delay: 0.95s; }
+}
+
+/* Review stamp on the landing hero's sample finding. */
+.stamp {
+  transform: rotate(-7deg);
+}
+@keyframes stamp-in {
+  from { opacity: 0; transform: rotate(-14deg) scale(1.6); }
+  60% { opacity: 1; transform: rotate(-7deg) scale(0.94); }
+  to { opacity: 1; transform: rotate(-7deg) scale(1); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .stamp { animation: stamp-in 0.35s cubic-bezier(0.2, 0.8, 0.3, 1) both; }
   .agent-ping { animation: agent-ping 1.8s ease-out infinite; }
   .agent-flow-active { animation: agent-flow 0.5s linear infinite; }
   .agent-dots span { animation: agent-dot 1.2s ease-in-out infinite; }

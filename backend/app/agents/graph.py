@@ -1,9 +1,11 @@
-"""The audit workflow: planner -> detector -> compliance -> (request_review -> review_gate) -> reporter."""
+"""The audit workflow:
+planner -> detector -> compliance -> (challenge -> request_review -> review_gate) -> reporter."""
 from __future__ import annotations
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
+from app.agents.challenge import MAX_LLM_FINDINGS, run_challenges
 from app.agents.compliance import citations_for, load_policy
 from app.agents.explain import explain
 from app.agents.planner import plan_audit
@@ -11,6 +13,7 @@ from app.agents.reporter import write_report
 from app.agents.state import AuditState
 from app.rules import statistical
 from app.rules.financial import is_statistical, ordered_checks, run_rules
+from app.services.evidence import FrameEvidenceSource
 from app.services.store import Store
 from app.services.suppressions import add_posters, apply_suppressions
 from app.triage.model import load, model_reasons
@@ -105,7 +108,8 @@ def attach_prior(findings: list[dict], store, org_id) -> str:
     return "applied" if applied else "none"
 
 
-def build_graph(store: Store, checkpointer, llm=None, embedder=None, index=None):
+def build_graph(store: Store, checkpointer, llm=None, embedder=None, index=None,
+                challenge_max_llm: int = MAX_LLM_FINDINGS):
     def planner(state: AuditState):
         run_id, org_id = state["run_id"], state["org_id"]
         store.set_status(run_id, "planning", "planner")
@@ -159,7 +163,30 @@ def build_graph(store: Store, checkpointer, llm=None, embedder=None, index=None)
         return {}
 
     def route_after_compliance(state: AuditState):
-        return "request_review" if state["review_required"] > 0 else "reporter"
+        return "challenge" if state["review_required"] > 0 else "reporter"
+
+    def challenge(state: AuditState):
+        """Advisory evidence and challenge for pending_review findings (agents/challenge.py). Reads findings,
+        writes only finding_challenges. Not the interrupt node, so it runs once per run; a crash before the
+        checkpoint re-runs it and save_challenges upserts. Any error is logged and the run goes on to review."""
+        run_id, org_id = state["run_id"], state["org_id"]
+        candidates = getattr(store, "challenge_candidates", None)
+        save = getattr(store, "save_challenges", None)
+        if candidates is None or save is None:
+            store.add_step(run_id, org_id, "challenge", "skipped", {"reason": "store has no challenge support"})
+            return {}
+        try:
+            findings = candidates(run_id, org_id)
+            make = getattr(store, "evidence_source", None)
+            source = (make(state["dataset_id"], org_id) if make is not None
+                      else FrameEvidenceSource(store.load_frames(state["dataset_id"], org_id), org_id, state["dataset_id"]))
+            rows, stats = run_challenges(findings, source, llm, challenge_max_llm)
+            save(run_id, org_id, rows)
+        except Exception as exc:  # noqa: BLE001  advisory only: never block the review
+            store.add_step(run_id, org_id, "challenge", "failed", {"error": type(exc).__name__})
+            return {}
+        store.add_step(run_id, org_id, "challenge", "advise", {**stats, "model": llm is not None})
+        return {}
 
     def request_review(state: AuditState):
         # Side effects live here, not in review_gate: a resumed node re-runs
@@ -189,13 +216,15 @@ def build_graph(store: Store, checkpointer, llm=None, embedder=None, index=None)
     g.add_node("planner", planner)
     g.add_node("detector", detector)
     g.add_node("compliance", compliance)
+    g.add_node("challenge", challenge)
     g.add_node("request_review", request_review)
     g.add_node("review_gate", review_gate)
     g.add_node("reporter", reporter)
     g.add_edge(START, "planner")
     g.add_edge("planner", "detector")
     g.add_edge("detector", "compliance")
-    g.add_conditional_edges("compliance", route_after_compliance, ["request_review", "reporter"])
+    g.add_conditional_edges("compliance", route_after_compliance, ["challenge", "reporter"])
+    g.add_edge("challenge", "request_review")
     g.add_edge("request_review", "review_gate")
     g.add_edge("review_gate", "reporter")
     g.add_edge("reporter", END)
