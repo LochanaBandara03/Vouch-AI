@@ -24,7 +24,7 @@ from app.rules.financial import RULES
 
 log = logging.getLogger(__name__)
 
-MAX_STEPS = 4
+MAX_STEPS = 2
 LIST_CAP = 5          # rows named per list in a fact line
 LOG_WINDOW = timedelta(days=7)
 MAX_FACT_LINES = 60   # cap on what one prompt carries

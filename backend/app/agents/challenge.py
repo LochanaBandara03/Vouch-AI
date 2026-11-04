@@ -12,13 +12,66 @@ import json
 import logging
 from collections import Counter
 
-from app.agents.adjudicator import RECOMMENDATIONS, adjudicate
-from app.agents.investigator import investigate
-from app.agents.skeptic import argue
+from pydantic import BaseModel, Field
+
+from app.agents.adjudicator import RECOMMENDATIONS, SYSTEM as ADJUDICATOR_SYSTEM, adjudicate, guard
+from app.agents.investigator import finding_facts, investigate, pack_facts, pack_ids
+from app.agents.reporter import _numbers
+from app.agents.skeptic import (
+    MAX_MODEL_ARGUMENTS, MAX_TEXT, SYSTEM as SKEPTIC_SYSTEM, Argument, argue, check_argument, code_arguments,
+)
 
 log = logging.getLogger(__name__)
 
-MAX_LLM_FINDINGS = 20  # per run; findings beyond it (lowest risk first) get the rule-based pack
+MAX_LLM_FINDINGS = 1  # per run; findings beyond it (lowest risk first) get the rule-based pack
+
+SYSTEM = (SKEPTIC_SYSTEM + "\n\n" + ADJUDICATOR_SYSTEM +
+          "\n\nDo both in one reply: first the skeptic's arguments, then the adjudicator's verdict.")
+
+
+class Review(BaseModel):
+    """One model reply covering the skeptic and the adjudicator: one call per finding instead of two."""
+    arguments: list[Argument] = Field(default_factory=list)
+    recommendation: str = Field(description="likely_true, likely_false_positive or unsure")
+    reasoning: str = Field(description="At most three sentences")
+    records: list[str] = Field(default_factory=list, description="Record IDs the reasoning rests on")
+
+
+def review_with_model(finding: dict, pack: dict, llm) -> tuple[dict, dict]:
+    """(skeptic, verdict) from one model call. Code arguments always kept; any model output must pass the
+    same checks as the separate skeptic and adjudicator. A failed call keeps the code arguments and an
+    advisory 'unsure'."""
+    found = code_arguments(finding, pack)
+    skeptic = {"arguments": found, "mode": "rules", "dropped": 0}
+    facts = [*finding_facts(finding), *pack_facts(pack)]
+    arguments = [f"- {a['kind']}: {a['text']}" for a in found] or ["none"]
+    try:
+        reply = llm.with_structured_output(Review).invoke([("system", SYSTEM), ("human", "\n".join(
+            ["FINDING:", *finding_facts(finding), "", "EVIDENCE:", *pack_facts(pack), "",
+             "ARGUMENTS THE CODE FOUND:", *arguments]))])
+    except Exception as exc:  # noqa: BLE001
+        log.exception("Review model failed; code arguments kept, advisory 'unsure'")
+        return skeptic, {**adjudicate(finding, pack, skeptic, None),
+                         "guard": f"model failed: {type(exc).__name__}"}
+    allowed, numbers = pack_ids(finding, pack), _numbers("\n".join(facts))
+    covered = {a["kind"] for a in found}
+    skeptic["mode"] = "llm"
+    for a in (reply.arguments or [])[:MAX_MODEL_ARGUMENTS]:
+        arg = {"kind": (a.kind or "").strip(), "text": (a.text or "").strip()[:MAX_TEXT],
+               "records": [str(r).strip() for r in a.records or []], "source": "llm"}
+        if check_argument(arg, allowed, numbers) or (arg["kind"] in covered and arg["kind"] != "other"):
+            skeptic["dropped"] += 1
+            continue
+        covered.add(arg["kind"])
+        skeptic["arguments"].append(arg)
+    verdict = {"recommendation": (reply.recommendation or "").strip().lower(),
+               "reasoning": (reply.reasoning or "").strip()[:600],
+               "records": [str(r).strip() for r in reply.records or []]}
+    why = guard(verdict, allowed, "\n".join(facts + [a["text"] for a in skeptic["arguments"]]), skeptic)
+    if why:
+        log.warning("Review verdict not used for %s: %s", finding.get("id"), why)
+        return skeptic, {**adjudicate(finding, pack, skeptic, None), "guard": why}
+    return skeptic, {**verdict, "mode": "llm", "guard": None}
 
 
 def model_name(llm) -> str | None:
@@ -31,8 +84,11 @@ def challenge_finding(finding: dict, source, llm=None) -> dict:
     """One advisory row. `finding` is never changed: the agents see a deep copy."""
     f = copy.deepcopy(finding)
     pack = investigate(f, source, llm)
-    skeptic = argue(f, pack, llm)
-    verdict = adjudicate(f, pack, skeptic, llm)
+    if llm is None:
+        skeptic = argue(f, pack, None)
+        verdict = adjudicate(f, pack, skeptic, None)
+    else:
+        skeptic, verdict = review_with_model(f, pack, llm)
     used = "llm" if "llm" in (pack["investigator"], skeptic["mode"], verdict["mode"]) else "rules"
     row = {
         "finding_id": finding["id"], "rule_id": finding["rule_id"],
