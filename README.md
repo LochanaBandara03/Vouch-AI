@@ -103,6 +103,7 @@ cd backend
 cp .env.example .env        # fill in the values below
 uv sync
 uv run python -m app.agents.compliance    # build the policy index, once per machine
+uv run python -m app.bills.ocr --warmup   # optional: pre-cache RapidOCR ONNX models
 uv run uvicorn app.main:app --reload
 ```
 
@@ -116,6 +117,10 @@ API docs: http://localhost:8000/docs
 | `LLM_MODEL` | no | LangChain `init_chat_model` string, for example `groq:openai/gpt-oss-120b`. Install the matching provider package with `uv add`. |
 | `GROQ_API_KEY` | with a `groq:` model | Without it the planner and reporter use their fallbacks |
 | `CHROMA_PATH` | no | Where the policy index is stored. Defaults to `data/chroma` inside `backend/`. |
+| `BILLS_DIR` | no | Local directory for uploaded invoice PDFs/images. Defaults to `data/bills` inside `backend/`. |
+| `BILL_MAX_MB` | no | Max file size in MB per uploaded invoice. Defaults to `10`. |
+| `BILL_MAX_PAGES` | no | Max pages per uploaded invoice PDF. Defaults to `10`. |
+| `BILL_LLM` | no | Enable optional grounded LLM fill for missing/low-confidence OCR fields (`true`/`false`, default `true` when `LLM_MODEL` and `GROQ_API_KEY` are set). |
 | `CORS_ORIGINS` | no | Defaults to `["http://localhost:3000"]` |
 
 The ingest command needs `DATABASE_URL` only to look up the organisation ID. The first run
@@ -227,6 +232,7 @@ anomalies. The last two files are the answer key and are never uploaded.
 ```
 cd backend
 uv run pytest                              # workflow, agents and compliance tests, no database needed
+uv run pytest tests/test_bills.py -v       # bulk PDF/image OCR, parser, validator, LLM guard
 uv run python ../data_gen/evaluate.py      # precision and recall per rule
 cd ../frontend
 npx tsc --noEmit                           # type-check
@@ -262,13 +268,15 @@ policies/company_policies.md   procure-to-pay policy the compliance agent cites
 data_gen/                  generate.py (data + labels.csv), evaluate.py (precision / recall)
 backend/app/
   core/                    config, connection pool, JWT verification and role checks
-  rules/financial.py       rule catalogue and run_rules()
+  bills/                   bulk PDF/image OCR, parser, validator, grounded LLM fill, storage, dataset promotion
+  rules/                   rule catalogue and run_rules()
   agents/                  graph, planner, compliance (policy citations), reporter, explanations, LLM loader
   services/                Store (Postgres access), policy_index (Chroma), run start / resume, upload tables
-  api/routes/              datasets, runs, findings, dashboard, admin
+  api/routes/              datasets, bills, runs, findings, dashboard, admin
 backend/data/chroma/       policy index (generated, git-ignored)
-backend/tests/             workflow, agents, compliance, data creator and role request tests
-frontend/app/              landing, login, audits, runs/[id], review, admin
+backend/data/bills/        uploaded invoice PDFs/images (local store, git-ignored)
+backend/tests/             workflow, agents, compliance, bills OCR, data creator and role request tests
+frontend/app/              landing, login, audits, bills, bills/[id], runs/[id], review, admin
 frontend/components/       Shell (auth gate and nav), badges, agent pipeline, reports, policy chips
 frontend/lib/              Supabase client, typed API client
 .claude/                   project skills and agents for frontend, backend and AI work

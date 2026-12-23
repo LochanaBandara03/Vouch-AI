@@ -1,0 +1,186 @@
+"""Unit tests for bulk invoice PDF/image OCR extraction, parsing, validation, storage, and LLM guard."""
+from __future__ import annotations
+
+import io
+
+import pytest
+from PIL import Image, ImageDraw
+from reportlab.pdfgen import canvas
+
+from app.bills.lifecycle import IllegalBillTransition, check_transition
+from app.bills.llm_extract import fill_missing_with_llm
+from app.bills.ocr import extract_tokens, group_lines, sniff_mime
+from app.bills.parse import parse_amount, parse_bill, parse_date_str
+from app.bills.storage import LocalFileStore
+from app.bills.validate import validate_bill
+
+
+def _make_pdf_bytes(lines: list[str]) -> bytes:
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf)
+    y = 780
+    for line in lines:
+        c.drawString(50, y, line)
+        y -= 20
+    c.save()
+    return buf.getvalue()
+
+
+def _make_png_bytes(lines: list[str]) -> bytes:
+    img = Image.new("RGB", (900, 400), color="white")
+    draw = ImageDraw.Draw(img)
+    y = 30
+    for line in lines:
+        draw.text((30, y), line, fill="black")
+        y += 35
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_sniff_mime_and_local_store(tmp_path):
+    pdf = _make_pdf_bytes(["Hello Invoice"])
+    png = _make_png_bytes(["Hello"])
+    assert sniff_mime(pdf) == "application/pdf"
+    assert sniff_mime(png) == "image/png"
+    assert sniff_mime(b"not-a-valid-file") is None
+
+    store = LocalFileStore(tmp_path)
+    rel = store.save("org-1", "doc-1", "pdf", pdf)
+    assert store.read(rel) == pdf
+    store.delete(rel)
+    with pytest.raises(FileNotFoundError):
+        store.read(rel)
+    with pytest.raises(ValueError):
+        store.read("../escape.pdf")
+
+
+def test_extract_text_layer_pdf_and_parse():
+    pdf = _make_pdf_bytes([
+        "Acme Supplies Ltd",
+        "Invoice No: INV-000535",
+        "Date: 2026-10-15",
+        "PO Ref: PO00811",
+        "Currency: USD",
+        "Office Chairs 2 150.00 300.00",
+        "Subtotal: 300.00",
+        "VAT 15%: 45.00",
+        "Total: 345.00",
+        "IBAN: DE89370400440532013000",
+    ])
+    tokens, method, page_count = extract_tokens(pdf, "application/pdf")
+    assert method == "text_layer"
+    assert page_count == 1
+
+    lines = group_lines(tokens)
+    parsed = parse_bill(lines, tokens)
+    f = parsed["fields"]
+    assert f["vendor_name"] == "Acme Supplies Ltd"
+    assert f["invoice_number"] == "INV-000535"
+    assert f["invoice_date"] == "2026-10-15"
+    assert f["po_reference"] == "PO00811"
+    assert f["currency"] == "USD"
+    assert f["subtotal"] == 300.0
+    assert f["tax_amount"] == 45.0
+    assert f["total"] == 345.0
+    assert f["bank_iban"] == "DE89370400440532013000"
+    assert len(parsed["lines"]) == 1
+
+    checks, _ = validate_bill(f, parsed["lines"], parsed["field_meta"])
+    assert not any(c["severity"] == "block" for c in checks)
+
+
+def test_parse_dropped_spaces_and_european_amounts():
+    assert parse_amount("1,234.56") == 1234.56
+    assert parse_amount("1.234,56") == 1234.56
+
+    dt, amb = parse_date_str("07/12/2026")
+    assert dt == "2026-12-07"
+    assert amb is True
+
+    lines = [
+        "Vendor 7 Ltd",
+        "InvoiceNo:000535",
+        "Date: 2026-09-01",
+        "PORef:PO00811",
+        "Subtotal: 1.000,00",
+        "VAT15%: 150,00",
+        "Total: 1.150,00 EUR",
+    ]
+    tokens = [{"page": 1, "text": l, "score": 0.96, "bbox": None, "source": "ocr"} for l in lines]
+    parsed = parse_bill(lines, tokens)
+    f = parsed["fields"]
+    assert f["invoice_number"] == "000535"
+    assert f["po_reference"] == "PO00811"
+    assert f["subtotal"] == 1000.0
+    assert f["tax_amount"] == 150.0
+    assert f["total"] == 1150.0
+    assert f["currency"] == "EUR"
+
+
+def test_validator_catches_arithmetic_and_missing_required():
+    fields = {
+        "invoice_number": None,
+        "invoice_date": "2026-10-01",
+        "currency": "USD",
+        "subtotal": 100.0,
+        "tax_amount": 10.0,
+        "total": 125.0,
+        "bank_iban": "DE89370400440532013001",  # bad checksum
+    }
+    meta = {k: {"value": v, "confidence": 0.9, "source": "ocr"} for k, v in fields.items()}
+    checks, updated_meta = validate_bill(fields, [], meta)
+    codes = {c["code"] for c in checks}
+    assert "missing_required" in codes
+    assert "total_mismatch" in codes
+    assert "invalid_iban" in codes
+    assert updated_meta["total"]["confidence"] == 0.45
+
+
+def test_llm_grounding_guard_rejects_hallucinations():
+    class FakeResp:
+        def __init__(self, content: str):
+            self.content = content
+
+    class FakeLLM:
+        def invoke(self, _prompt: str):
+            # po_reference is in OCR text; vendor_tax_id is hallucinated; subtotal is hallucinated
+            return FakeResp('{"po_reference": "PO-9912", "vendor_tax_id": "FAKE-999", "subtotal": 9999.99}')
+
+    lines = ["Acme Corp", "Invoice # 101", "PO-9912", "Total 500.00 USD"]
+    fields = {"po_reference": None, "vendor_tax_id": None, "subtotal": None, "total": 500.0}
+    meta = {
+        "po_reference": {"value": None, "confidence": 0.0, "source": "missing"},
+        "vendor_tax_id": {"value": None, "confidence": 0.0, "source": "missing"},
+        "subtotal": {"value": None, "confidence": 0.0, "source": "missing"},
+        "total": {"value": 500.0, "confidence": 0.95, "source": "ocr"},
+    }
+    out_fields, out_meta, info = fill_missing_with_llm(FakeLLM(), lines, fields, meta)
+    assert info["used"] is True
+    assert "po_reference" in info["accepted"]
+    assert "vendor_tax_id" in info["rejected"]
+    assert "subtotal" in info["rejected"]
+    assert out_fields["po_reference"] == "PO-9912"
+    assert out_meta["po_reference"]["source"] == "llm_grounded"
+    assert out_fields["vendor_tax_id"] is None
+
+
+def test_rapidocr_on_png_image():
+    png = _make_png_bytes([
+        "GLOBAL LOGISTICS INC",
+        "Invoice No: INV-4421",
+        "Date: 2026-11-01",
+        "Total: 250.00 USD",
+    ])
+    tokens, method, pages = extract_tokens(png, "image/png")
+    assert method == "ocr"
+    assert pages == 1
+    assert len(tokens) >= 1
+
+
+def test_bill_lifecycle_transitions():
+    check_transition("uploaded", "extracting")
+    check_transition("extracting", "needs_review")
+    check_transition("needs_review", "confirmed")
+    with pytest.raises(IllegalBillTransition):
+        check_transition("confirmed", "needs_review")

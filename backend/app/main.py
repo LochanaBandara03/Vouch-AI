@@ -7,16 +7,18 @@ from langgraph.checkpoint.postgres import PostgresSaver
 from app.agents.compliance import Embedder
 from app.agents.graph import build_graph
 from app.agents.llm import get_llm
-from app.api.routes import admin, dashboard, datasets, findings, rules, runs, suppressions
+from app.api.routes import admin, bills, dashboard, datasets, findings, rules, runs, suppressions
 from app.core.config import get_settings
 from app.core.db import make_pool
 from app.services.policy_index import PolicyIndex
 from app.services.store import PgStore
+from app.triage.gbm import preload as preload_boosters
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
+    preload_boosters()
     pool = make_pool(settings.database_url)
     pool.open()
     checkpointer = PostgresSaver(pool)
@@ -43,5 +45,5 @@ def health():
     return {"status": "ok"}
 
 
-for module in (datasets, runs, findings, dashboard, admin, rules, suppressions):
+for module in (datasets, runs, findings, dashboard, admin, rules, suppressions, bills):
     app.include_router(module.router)
