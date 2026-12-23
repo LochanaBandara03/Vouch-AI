@@ -104,7 +104,9 @@ def duplicate_payment(f: Frames) -> list[Finding]:
             amount=cur["amount"], paid_at=cur["paid_at"], original_paid_at=prev["paid_at"],
             days_apart=round(gap.total_seconds() / 86400, 1), match=match, **extra)))
 
-    for (_vendor, _amount), group in payments.groupby(["vendor_id", "amount"]):
+    # A group of one row cannot repeat, so only rows that share vendor and amount are grouped.
+    repeats = payments[payments.duplicated(["vendor_id", "amount"], keep=False)]
+    for (_vendor, _amount), group in repeats.groupby(["vendor_id", "amount"]):
         rows = group.to_dict("records")
         for prev, cur in zip(rows, rows[1:]):
             if cur["paid_at"] - prev["paid_at"] <= DUPLICATE_WINDOW:
@@ -114,7 +116,8 @@ def duplicate_payment(f: Frames) -> list[Finding]:
 
     if invoices is not None and len(invoices):
         billed = invoices.set_index("invoice_id")["amount"]
-        for invoice, group in payments.dropna(subset=["invoice_id"]).groupby("invoice_id"):
+        paid_invoices = payments.dropna(subset=["invoice_id"])
+        for invoice, group in paid_invoices[paid_invoices.duplicated("invoice_id", keep=False)].groupby("invoice_id"):
             if invoice not in billed.index:
                 continue
             rows = group.to_dict("records")
@@ -128,7 +131,8 @@ def duplicate_payment(f: Frames) -> list[Finding]:
             keyed = invoices.assign(key=invoices["invoice_number"].map(_invoice_key))
             first = {r["invoice_id"]: r for r in payments.dropna(subset=["invoice_id"])
                      .drop_duplicates("invoice_id").to_dict("records")}
-            for (_vendor, _key), group in keyed[keyed["key"] != ""].groupby(["vendor_id", "key"]):
+            keyed = keyed[keyed["key"] != ""]
+            for (_vendor, _key), group in keyed[keyed.duplicated(["vendor_id", "key"], keep=False)].groupby(["vendor_id", "key"]):
                 amounts = group.set_index("invoice_id")["amount"]
                 ordered = sorted((i for i in amounts.index if i in first), key=lambda i: (first[i]["paid_at"], i))
                 for n, cur in enumerate(ordered):
@@ -224,6 +228,7 @@ def split_payment(f: Frames) -> list[Finding]:
         f["employees"][["employee_id", "approval_limit"]], left_on="approved_by", right_on="employee_id", how="inner")
     p = p[p["amount"] <= p["approval_limit"]].sort_values(["paid_at", "payment_id"])
     out = []
+    p = p[p.duplicated(["vendor_id", "approved_by", "invoice_id"], keep=False)]  # a lone part is no split
     for (vendor, _approver, _invoice), group in p.groupby(["vendor_id", "approved_by", "invoice_id"]):
         cluster: list = []
         for r in group.itertuples():

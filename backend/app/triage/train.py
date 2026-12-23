@@ -38,6 +38,7 @@ from typing import Iterable, Mapping
 import numpy as np
 import pandas as pd
 
+from app.triage import gbm
 from app.triage.model import ARTIFACT_KIND, FEATURE_SET, feature_names, load, vectorize
 from app.triage.queue import order_queue, order_queue_model
 
@@ -222,14 +223,35 @@ def _not_trained(reason: str, ready: dict) -> dict:
             "readiness": ready}
 
 
-def train(labels: Iterable[Mapping], *, test_fraction: float = TEST_FRACTION, split_at=None) -> dict:
-    """Train on the earlier labels, test on the later ones. Returns
-    {trained, reason, artifact, metrics, n_labels, n_rejected, train_until, readiness}.
-    `split_at` (a timestamp) overrides `test_fraction`: labels reviewed before it train.
-    The input rows are not modified."""
+ENGINES_ALL = ("logreg",) + gbm.ENGINES
+
+
+def _fit_logistic(X: np.ndarray, y: np.ndarray, names: list[str]) -> dict:
     from sklearn.linear_model import LogisticRegression
     from sklearn.preprocessing import StandardScaler
 
+    scaler = StandardScaler().fit(X)
+    clf = LogisticRegression(class_weight="balanced", random_state=0, max_iter=1000)
+    clf.fit(scaler.transform(X), y)
+    return {
+        "kind": ARTIFACT_KIND,
+        "feature_names": names,
+        "means": [float(v) for v in scaler.mean_],
+        "scales": [float(v) for v in scaler.scale_],
+        "coefficients": [float(v) for v in clf.coef_[0]],
+        "intercept": float(clf.intercept_[0]),
+    }
+
+
+def train(labels: Iterable[Mapping], *, test_fraction: float = TEST_FRACTION, split_at=None,
+          engine: str = "logreg", params: Mapping | None = None) -> dict:
+    """Train on the earlier labels, test on the later ones. Returns
+    {trained, reason, artifact, metrics, n_labels, n_rejected, train_until, readiness}.
+    `split_at` (a timestamp) overrides `test_fraction`: labels reviewed before it train.
+    `engine` is 'logreg' (default), 'xgboost' or 'lightgbm'. `params` override that engine's
+    DEFAULT_PARAMS (the notebook passes its tuned values here). The input rows are not modified."""
+    if engine not in ENGINES_ALL:
+        raise ValueError(f"engine must be one of {ENGINES_ALL}, got {engine!r}")
     rows, dropped = usable_labels(labels)
     ready = _readiness(rows, dropped)
     if not ready["ready"]:
@@ -245,29 +267,25 @@ def train(labels: Iterable[Mapping], *, test_fraction: float = TEST_FRACTION, sp
     names = feature_names()
     X = np.array([vectorize(r["triage_features"], names) for r in train_rows], dtype=float)
     y = np.array([1 if r["status"] == "approved" else 0 for r in train_rows])
-    scaler = StandardScaler().fit(X)
-    clf = LogisticRegression(class_weight="balanced", random_state=0, max_iter=1000)
-    clf.fit(scaler.transform(X), y)
-
     train_until = train_rows[-1]["_when"].isoformat()
-    artifact = {
-        "kind": ARTIFACT_KIND,
+    if engine == "logreg":
+        artifact = _fit_logistic(X, y, names)
+    else:
+        est = gbm.fit(engine, X, y, names, params)
+        artifact = gbm.artifact_fields(engine, est, names, params)
+    artifact.update({
         "feature_set": FEATURE_SET,
         "target": "1 = approved (confirmed), 0 = rejected",
         "use": "orders the review queue only",
-        "feature_names": names,
-        "means": [float(v) for v in scaler.mean_],
-        "scales": [float(v) for v in scaler.scale_],
-        "coefficients": [float(v) for v in clf.coef_[0]],
-        "intercept": float(clf.intercept_[0]),
         "train_until": train_until,
         "n_train": len(train_rows),
         "n_test": len(test_rows),
         "beats_baseline": False,
-    }
+    })
     model = load(artifact)
-    scored = [{**r, "p_confirm": model.score(r["triage_features"])} for r in test_rows]
-    metrics = {"train": _counts(train_rows), "test": _counts(test_rows), **_evaluate(scored)}
+    probs = model.scores([r["triage_features"] for r in test_rows])
+    scored = [{**r, "p_confirm": p} for r, p in zip(test_rows, probs)]
+    metrics = {"engine": engine, "train": _counts(train_rows), "test": _counts(test_rows), **_evaluate(scored)}
     artifact["beats_baseline"] = metrics["beats_baseline"]
     return {"trained": True, "reason": None, "artifact": artifact, "metrics": metrics,
             "n_labels": ready["n_labels"], "n_rejected": ready["n_rejected"], "train_until": train_until,

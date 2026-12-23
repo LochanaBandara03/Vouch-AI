@@ -10,7 +10,7 @@ from app.core.db import get_pool
 from app.core.security import CurrentUser, require_role
 from app.services import risk_models
 from app.services import users as user_service
-from app.triage.train import readiness, train, usable_labels
+from app.triage.train import ENGINES_ALL, readiness, train, usable_labels
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -78,10 +78,12 @@ def risk_model_status(user: CurrentUser = Depends(require_role("admin")),
 
 
 @router.post("/risk-model/train")
-def risk_model_train(user: CurrentUser = Depends(require_role("admin")),
+def risk_model_train(engine: str = "logreg", user: CurrentUser = Depends(require_role("admin")),
                      pool: ConnectionPool = Depends(get_pool)):
+    if engine not in ENGINES_ALL:
+        raise HTTPException(400, f"engine must be one of {', '.join(ENGINES_ALL)}")
     labels = risk_models.labelled_rows(pool, user.org_id)
-    result = train(labels)
+    result = train(labels, engine=engine)
     if not result["trained"]:
         return {"trained": False, "message": result["reason"], "model": None, "readiness": result["readiness"]}
     model = risk_models.insert_model(pool, user.org_id, user.id, result)

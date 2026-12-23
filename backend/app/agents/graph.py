@@ -2,6 +2,9 @@
 planner -> detector -> compliance -> (challenge -> request_review -> review_gate) -> reporter."""
 from __future__ import annotations
 
+import math
+import time
+
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
@@ -20,6 +23,11 @@ from app.triage.model import load, model_reasons
 from app.triage.prior import attach_prior_reasons
 from app.triage.reasons import reasons
 from app.triage.score import score_findings
+
+
+# Off for speed: the detector runs the deterministic rules and the trained triage model only. True also runs
+# the payment_outlier rule (Isolation Forest), the Benford test, reviewer suppressions and the reviewer prior.
+DETECTOR_EXTRAS = False
 
 
 def population_tests(frames) -> dict:
@@ -46,6 +54,23 @@ def attach_triage(findings: list[dict], frames) -> str:
     return "scored"
 
 
+_MODELS: dict[str, object] = {}  # loaded triage models by risk_models.id; a saved model never changes
+
+
+def _loaded_model(row: dict):
+    """The model for this risk_models row, rebuilt from its artifact only the first time it is seen."""
+    model = _MODELS.get(row["id"])
+    if model is None:
+        if len(_MODELS) >= 8:
+            _MODELS.clear()
+        model = _MODELS[row["id"]] = load(row["artifact"])
+    return model
+
+
+def _sigmoid(z: float) -> float:
+    return 1.0 / (1.0 + math.exp(-z)) if z >= 0 else math.exp(z) / (1.0 + math.exp(z))
+
+
 def attach_model_scores(findings: list[dict], store, org_id) -> str:
     """If the org has an active triage model, set p_confirm and risk_model_id on each finding and append
     the model's reasons to risk_reasons. p_confirm only orders the queue. Nothing is written to the
@@ -58,12 +83,24 @@ def attach_model_scores(findings: list[dict], store, org_id) -> str:
         row = getter(org_id)
         if row is None:
             return "none"
-        model = load(row["artifact"])
-        updates = []
-        for f in findings:
-            p = model.score_finding(f)
-            extra = model_reasons(model, f["triage_features"]) if p is not None else []
-            updates.append((p, row["id"] if p is not None else None, extra))
+        model = _loaded_model(row)
+        if hasattr(model, "contributions_many"):  # boosters: one call for every finding
+            scored = [f for f in findings if f.get("triage_features")]
+            contribs = iter(model.contributions_many([f["triage_features"] for f in scored]))
+            updates = []
+            for f in findings:
+                if not f.get("triage_features"):
+                    updates.append((None, None, []))
+                    continue
+                c = next(contribs)
+                updates.append((_sigmoid(sum(c.values())), row["id"],
+                                model_reasons(model, f["triage_features"], contrib=c)))
+        else:
+            updates = []
+            for f in findings:
+                p = model.score_finding(f)
+                extra = model_reasons(model, f["triage_features"]) if p is not None else []
+                updates.append((p, row["id"] if p is not None else None, extra))
     except Exception as exc:  # noqa: BLE001
         return f"failed, fixed order kept: {type(exc).__name__}"
     for f, (p, model_id, extra) in zip(findings, updates):
@@ -120,13 +157,26 @@ def build_graph(store: Store, checkpointer, llm=None, embedder=None, index=None,
 
     def detector(state: AuditState):
         run_id, org_id = state["run_id"], state["org_id"]
+        clock = time.perf_counter
+        t0 = last = clock()
+        seconds: dict[str, float] = {}
+
+        def lap(name: str) -> None:
+            nonlocal last
+            now = clock()
+            seconds[name] = round(now - last, 2)
+            last = now
+
         store.set_status(run_id, "detecting", "detector")
         frames = store.load_frames(state["dataset_id"], org_id)
         store.add_step(run_id, org_id, "detector", "load", {"rows": {t: len(df) for t, df in frames.items()}})
+        lap("load")
         findings = []
         # One step per rule, so the run page can show live progress. Statistical rules run last and drop
         # payments a deterministic rule of this run already flagged.
         for rule_id in ordered_checks(state["checks"]):
+            if is_statistical(rule_id) and not DETECTOR_EXTRAS:
+                continue
             found = run_rules(frames, [rule_id])
             detail = {"rule_id": rule_id, "findings": len(found)}
             if is_statistical(rule_id):
@@ -136,20 +186,32 @@ def build_graph(store: Store, checkpointer, llm=None, embedder=None, index=None,
                               note=statistical.skip_note(frames))
             store.add_step(run_id, org_id, "detector", "rule", detail)
             findings.extend(found)
-        population = population_tests(frames)
-        store.add_step(run_id, org_id, "statistics", "benford", population)
+        lap("rules")
+        population = None
+        if DETECTOR_EXTRAS:
+            population = population_tests(frames)
+            store.add_step(run_id, org_id, "statistics", "benford", population)
+            lap("benford")
         for f in findings:
             f["explanation"] = explain(f)
         triage = attach_triage(findings, frames)
+        lap("triage")
         ranking = attach_model_scores(findings, store, org_id)
-        suppression = attach_suppressions(findings, frames, store, org_id)
-        prior = attach_prior(findings, store, org_id)  # after suppressions, so suppressed reasons stay as they are
+        lap("model_scores")
+        suppression = prior = "off"
+        if DETECTOR_EXTRAS:
+            suppression = attach_suppressions(findings, frames, store, org_id)
+            lap("suppressions")
+            prior = attach_prior(findings, store, org_id)  # after suppressions, so suppressed reasons stay as they are
+            lap("prior")
         store.save_findings(run_id, org_id, findings)
+        lap("save")
         review = sum(f["requires_review"] for f in findings)
+        seconds["total"] = round(clock() - t0, 2)
         store.add_step(run_id, org_id, "detector", "detect",
                        {"findings": len(findings), "review_required": review, "triage": triage,
                         "triage_model": ranking,
-                        "suppressions": suppression, "prior": prior})
+                        "suppressions": suppression, "prior": prior, "seconds": seconds})
         return {"findings_count": len(findings), "review_required": review, "population": population}
 
     def compliance(state: AuditState):
