@@ -161,7 +161,6 @@ def test_notification_errors_never_escape(monkeypatch):
 
 @pytest.fixture
 def client():
-    app.state.graph = object()  # the review routes hand it to a background task, which the tests stub out
     yield TestClient(app)
     app.dependency_overrides.clear()
 
@@ -234,41 +233,45 @@ def test_list_and_mark_read_are_scoped_to_the_caller(client):
     assert client.post(f"/notifications/{nid}/read").status_code == 404
 
 
-def test_last_review_tells_the_auditor_and_an_earlier_one_does_not(client, monkeypatch):
+class Background:
+    def __init__(self):
+        self.tasks = []
+
+    def add_task(self, fn, *args):
+        self.tasks.append((fn, args))
+
+
+def test_resume_if_ready_claims_queues_the_graph_and_tells_the_auditor(monkeypatch):
     told = []
-    monkeypatch.setattr(findings_route.notifications, "safe_review_done", lambda *a: told.append(a))
-    monkeypatch.setattr(findings_route.svc, "run_graph", lambda *a: None)
+    monkeypatch.setattr(runs_svc.notifications, "safe_review_done", lambda *a: told.append(a))
+    claims = []
+    monkeypatch.setattr(runs_svc, "claim_resume", lambda pool, run_id, org: claims.append((run_id, org)) or True)
+    pool, graph, background, actor = object(), object(), Background(), uuid4()
+    assert runs_svc.resume_if_ready(pool, graph, background, RUN, ORG, actor) is True
+    assert claims == [(RUN, ORG)]
+    (fn, args), = background.tasks
+    assert fn is runs_svc.run_graph and args[:3] == (graph, pool, RUN)
+    assert told == [(pool, RUN, actor)]
+
+
+def test_resume_if_ready_does_nothing_when_the_claim_is_refused(monkeypatch):
+    told = []
+    monkeypatch.setattr(runs_svc.notifications, "safe_review_done", lambda *a: told.append(a))
+    monkeypatch.setattr(runs_svc, "claim_resume", lambda *a: False)
+    background = Background()
+    assert runs_svc.resume_if_ready(object(), object(), background, RUN, ORG, uuid4()) is False
+    assert background.tasks == [] and told == []
+
+
+def test_every_resume_route_goes_through_resume_if_ready(client, monkeypatch):
+    """The three routes that can resume a run differ only in how they respond."""
+    seen = []
+    monkeypatch.setattr(findings_route.svc, "resume_if_ready", lambda *a: seen.append(a[3]) or True)
+    monkeypatch.setattr(runs_route.svc, "resume_if_ready", lambda *a: seen.append(a[3]) or True)
+    other = uuid4()
     pool = ScriptedPool({"update findings": [{"id": uuid4(), "run_id": RUN, "rule_id": "r", "evidence": {}}]})
-    user = login(pool, role="reviewer")
-    monkeypatch.setattr(findings_route.svc, "claim_resume", lambda *a: False)
-    client.post(f"/findings/{uuid4()}/review", json={"decision": "approved"})
-    assert told == []
-    monkeypatch.setattr(findings_route.svc, "claim_resume", lambda *a: True)
-    client.post(f"/findings/{uuid4()}/review", json={"decision": "approved"})
-    assert told == [(pool, RUN, user.id)]
-
-
-def test_review_all_tells_only_the_auditors_of_runs_it_resumed(client, monkeypatch):
-    resumed_run, waiting_run = uuid4(), uuid4()
-    told = []
-    monkeypatch.setattr(findings_route.notifications, "safe_review_done", lambda *a: told.append(a))
-    monkeypatch.setattr(findings_route.svc, "run_graph", lambda *a: None)
-    monkeypatch.setattr(findings_route.svc, "claim_resume", lambda pool, run_id, org: run_id == resumed_run)
-    pool = ScriptedPool({"update findings": [{"run_id": resumed_run}, {"run_id": waiting_run}]})
-    user = login(pool, role="reviewer")
-    r = client.post("/findings/review-all", json={"decision": "approved"})
-    assert r.json() == {"reviewed": 2, "runs_resumed": 1}
-    assert told == [(pool, resumed_run, user.id)]
-
-
-def test_manual_resume_tells_the_auditor_and_a_refused_one_does_not(client, monkeypatch):
-    told = []
-    monkeypatch.setattr(runs_route.notifications, "safe_review_done", lambda *a: told.append(a))
-    monkeypatch.setattr(runs_route.svc, "run_graph", lambda *a: None)
-    pool = ScriptedPool()
-    user = login(pool, role="reviewer")
-    monkeypatch.setattr(runs_route.svc, "claim_resume", lambda *a: False)
-    assert client.post(f"/runs/{RUN}/resume").status_code == 409 and told == []
-    monkeypatch.setattr(runs_route.svc, "claim_resume", lambda *a: True)
-    assert client.post(f"/runs/{RUN}/resume").status_code == 202
-    assert told == [(pool, RUN, user.id)]
+    login(pool, role="reviewer")
+    assert client.post(f"/findings/{uuid4()}/review", json={"decision": "approved"}).json()["run_resumed"] is True
+    assert client.post("/findings/review-all", json={"decision": "approved"}).json()["runs_resumed"] == 1
+    assert client.post(f"/runs/{other}/resume").status_code == 202
+    assert seen == [RUN, RUN, other]

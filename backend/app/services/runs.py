@@ -62,3 +62,14 @@ def claim_resume(pool: ConnectionPool, run_id, org_id) -> bool:
 
 def resume_payload() -> Command:
     return Command(resume={"reviewed": True})
+
+
+def resume_if_ready(pool: ConnectionPool, graph, background, run_id, org_id, actor_id) -> bool:
+    """The one way to resume a paused run. Atomically claims it (only when no finding is still pending),
+    queues the graph on `background`, and tells the auditor the review is done. Returns False, doing
+    nothing else, when the claim is refused."""
+    if not claim_resume(pool, run_id, org_id):
+        return False
+    background.add_task(run_graph, graph, pool, run_id, resume_payload())
+    notifications.safe_review_done(pool, run_id, actor_id)
+    return True

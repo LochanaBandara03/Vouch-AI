@@ -35,3 +35,8 @@ data_gen/out_*/
 # OS and editor
 .DS_Store
 Thumbs.db
+
+# Office lock files and local run output
+~$*
+data_gen/*.log
+data_gen/agents_result.json

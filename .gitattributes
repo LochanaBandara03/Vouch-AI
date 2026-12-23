@@ -1,0 +1,7 @@
+# Store text as LF in the repository; checkouts use the platform's line endings.
+* text=auto
+*.pdf binary
+*.docx binary
+*.ipynb text
+*.png binary
+*.jpg binary

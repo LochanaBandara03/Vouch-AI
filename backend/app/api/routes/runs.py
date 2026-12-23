@@ -6,7 +6,7 @@ from psycopg_pool import ConnectionPool
 
 from app.core.db import get_pool
 from app.core.security import CurrentUser, get_current_user, require_role
-from app.services import notifications, risk_models
+from app.services import risk_models
 from app.services import runs as svc
 from app.services.lifecycle import with_flags
 
@@ -73,8 +73,6 @@ def run_findings(run_id: UUID, status: str | None = None,
 def resume(run_id: UUID, background: BackgroundTasks, request: Request,
            user: CurrentUser = Depends(require_role("admin", "reviewer")),
            pool: ConnectionPool = Depends(get_pool)):
-    if not svc.claim_resume(pool, run_id, user.org_id):
+    if not svc.resume_if_ready(pool, request.app.state.graph, background, run_id, user.org_id, user.id):
         raise HTTPException(409, "Run is not awaiting review, or findings are still pending")
-    background.add_task(svc.run_graph, request.app.state.graph, pool, run_id, svc.resume_payload())
-    notifications.safe_review_done(pool, run_id, user.id)
     return {"id": run_id, "status": "resuming"}

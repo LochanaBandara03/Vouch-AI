@@ -78,8 +78,8 @@ def payment_features(frames: Frames) -> tuple[pd.DataFrame, pd.DataFrame]:
     x = pd.DataFrame(index=p.index)
     x["log_amount"] = np.log1p(amount.clip(lower=0))
     x["hour"] = paid_local.dt.hour + paid_local.dt.minute / 60
-    x["weekday"] = paid_local.dt.dayofweek.astype(float)
-    x["weekend"] = (paid_local.dt.dayofweek >= 5).astype(float)
+    x["weekday"] = paid_local.dt.day_of_week.astype(float)
+    x["weekend"] = (paid_local.dt.day_of_week >= 5).astype(float)
 
     vendors = frames.get("vendors")
     created = pd.Series(np.nan, index=p.index)
