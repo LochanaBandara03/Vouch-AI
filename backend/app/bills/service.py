@@ -1,0 +1,430 @@
+"""Bill extraction, review, and dataset promotion service."""
+from __future__ import annotations
+
+import json
+import re
+import time
+import uuid
+from typing import Any
+
+from psycopg.types.json import Jsonb
+from psycopg_pool import ConnectionPool
+
+from app.bills.lifecycle import check_transition
+from app.bills.llm_extract import fill_missing_with_llm
+from app.bills.ocr import MIME_EXT, extract_tokens, group_lines
+from app.bills.parse import parse_bill
+from app.bills.storage import FileStore
+from app.bills.validate import validate_bill
+
+EXTRACTOR_VERSION = "rapidocr-v1"
+HEADER_FIELDS = (
+    "vendor_name",
+    "vendor_tax_id",
+    "invoice_number",
+    "invoice_date",
+    "due_date",
+    "currency",
+    "subtotal",
+    "tax_amount",
+    "total",
+    "po_reference",
+    "bank_iban",
+    "bank_account",
+    "bank_swift",
+)
+
+
+def _norm_name(name: str | None) -> str:
+    return re.sub(r"[^a-z0-9]", "", (name or "").lower())
+
+
+def extract_document(
+    pool: ConnectionPool,
+    file_store: FileStore,
+    org_id: str,
+    document_id: str,
+    *,
+    max_pages: int = 10,
+    llm: Any = None,
+) -> None:
+    """Run OCR/text-layer extraction, parsing, optional LLM fill, and validation."""
+    with pool.connection() as conn:
+        doc = conn.execute(
+            "select id, org_id, file_path, mime_type, status from bill_documents where id = %s and org_id = %s",
+            (document_id, org_id),
+        ).fetchone()
+        if not doc:
+            return
+        check_transition(doc["status"], "extracting")
+        conn.execute(
+            "update bill_documents set status = 'extracting', error = null, updated_at = now() where id = %s and org_id = %s",
+            (document_id, org_id),
+        )
+
+    t0 = time.monotonic()
+    try:
+        raw = file_store.read(doc["file_path"])
+        tokens, method, page_count = extract_tokens(raw, doc["mime_type"], max_pages=max_pages)
+        lines = group_lines(tokens)
+        parsed = parse_bill(lines, tokens)
+        fields = parsed["fields"]
+        field_meta = parsed["field_meta"]
+        parsed_lines = parsed["lines"]
+
+        llm_info = {"used": False, "accepted": [], "rejected": []}
+        if llm is not None:
+            fields, field_meta, llm_info = fill_missing_with_llm(llm, lines, fields, field_meta)
+
+        # Check for duplicate bill in org by invoice_number + total
+        dup = False
+        if fields.get("invoice_number") and fields.get("total") is not None:
+            with pool.connection() as conn:
+                existing = conn.execute(
+                    """select b.id from bills b
+                       where b.org_id = %s and b.document_id <> %s
+                         and lower(coalesce(b.invoice_number, '')) = lower(%s)
+                         and b.total = %s
+                       limit 1""",
+                    (org_id, document_id, str(fields["invoice_number"]), fields["total"]),
+                ).fetchone()
+                dup = existing is not None
+
+        checks, field_meta = validate_bill(
+            fields,
+            parsed_lines,
+            field_meta,
+            date_ambiguous=bool(parsed.get("date_ambiguous")),
+            duplicate_match=dup,
+        )
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+
+        with pool.connection() as conn, conn.transaction():
+            conn.execute(
+                """insert into bill_extractions
+                   (document_id, org_id, extractor_version, method, llm_model, tokens, proposed, checks, ms)
+                   values (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                (
+                    document_id,
+                    org_id,
+                    EXTRACTOR_VERSION,
+                    method,
+                    getattr(llm, "model_name", None) if llm_info.get("used") else None,
+                    Jsonb(tokens),
+                    Jsonb({"fields": fields, "lines": parsed_lines, "llm": llm_info}),
+                    Jsonb(checks),
+                    elapsed_ms,
+                ),
+            )
+
+            existing_bill = conn.execute(
+                "select * from bills where document_id = %s and org_id = %s",
+                (document_id, org_id),
+            ).fetchone()
+
+            if existing_bill:
+                # Preserve human-edited fields on re-extract
+                old_meta = existing_bill.get("field_meta") or {}
+                merged_fields = {}
+                merged_meta = {}
+                for f in HEADER_FIELDS:
+                    if isinstance(old_meta.get(f), dict) and old_meta[f].get("source") == "human":
+                        merged_fields[f] = existing_bill.get(f)
+                        merged_meta[f] = old_meta[f]
+                    else:
+                        merged_fields[f] = fields.get(f)
+                        merged_meta[f] = field_meta.get(f, {})
+                checks, merged_meta = validate_bill(merged_fields, parsed_lines, merged_meta)
+                bill_id = existing_bill["id"]
+                conn.execute(
+                    """update bills set
+                       vendor_name=%s, vendor_tax_id=%s, invoice_number=%s, invoice_date=%s, due_date=%s,
+                       currency=%s, subtotal=%s, tax_amount=%s, total=%s, po_reference=%s,
+                       bank_iban=%s, bank_account=%s, bank_swift=%s,
+                       field_meta=%s, checks=%s, updated_at=now()
+                       where id = %s and org_id = %s""",
+                    (
+                        *[merged_fields[f] for f in HEADER_FIELDS],
+                        Jsonb(merged_meta),
+                        Jsonb(checks),
+                        bill_id,
+                        org_id,
+                    ),
+                )
+            else:
+                bill_id = conn.execute(
+                    """insert into bills
+                       (document_id, org_id, vendor_name, vendor_tax_id, invoice_number, invoice_date, due_date,
+                        currency, subtotal, tax_amount, total, po_reference, bank_iban, bank_account, bank_swift,
+                        field_meta, checks)
+                       values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                       returning id""",
+                    (
+                        document_id,
+                        org_id,
+                        *[fields[f] for f in HEADER_FIELDS],
+                        Jsonb(field_meta),
+                        Jsonb(checks),
+                    ),
+                ).fetchone()["id"]
+                for line in parsed_lines:
+                    conn.execute(
+                        """insert into bill_lines
+                           (bill_id, org_id, line_no, description, quantity, unit_price, amount, tax_rate)
+                           values (%s, %s, %s, %s, %s, %s, %s, %s)""",
+                        (
+                            bill_id,
+                            org_id,
+                            line["line_no"],
+                            line.get("description"),
+                            line.get("quantity"),
+                            line.get("unit_price"),
+                            line.get("amount"),
+                            line.get("tax_rate"),
+                        ),
+                    )
+
+            conn.execute(
+                "update bill_documents set status = 'needs_review', page_count = %s, updated_at = now() where id = %s and org_id = %s",
+                (page_count, document_id, org_id),
+            )
+    except Exception as exc:
+        with pool.connection() as conn:
+            conn.execute(
+                "update bill_documents set status = 'failed', error = %s, updated_at = now() where id = %s and org_id = %s",
+                (str(exc)[:500], document_id, org_id),
+            )
+
+
+def update_bill_fields(
+    pool: ConnectionPool,
+    org_id: str,
+    bill_id: str,
+    user_id: str,
+    updates: dict[str, Any],
+    lines: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """Apply human corrections to a bill, log bill_edits, and re-run validation."""
+    with pool.connection() as conn, conn.transaction():
+        bill = conn.execute(
+            "select * from bills where id = %s and org_id = %s",
+            (bill_id, org_id),
+        ).fetchone()
+        if not bill:
+            return None
+
+        meta = dict(bill.get("field_meta") or {})
+        fields = {f: bill.get(f) for f in HEADER_FIELDS}
+
+        for f, new_val in updates.items():
+            if f not in HEADER_FIELDS:
+                continue
+            old_val = fields.get(f)
+            if str(old_val) != str(new_val):
+                conn.execute(
+                    """insert into bill_edits (bill_id, org_id, field, old_value, new_value, edited_by)
+                       values (%s, %s, %s, %s, %s, %s)""",
+                    (bill_id, org_id, f, Jsonb(old_val), Jsonb(new_val), user_id),
+                )
+            fields[f] = new_val
+            meta[f] = {"value": new_val, "confidence": 1.0, "source": "human", "page": None, "bbox": None}
+
+        if lines is not None:
+            conn.execute("delete from bill_lines where bill_id = %s and org_id = %s", (bill_id, org_id))
+            for idx, ln in enumerate(lines, start=1):
+                conn.execute(
+                    """insert into bill_lines
+                       (bill_id, org_id, line_no, description, quantity, unit_price, amount, tax_rate)
+                       values (%s, %s, %s, %s, %s, %s, %s, %s)""",
+                    (
+                        bill_id,
+                        org_id,
+                        idx,
+                        ln.get("description"),
+                        ln.get("quantity"),
+                        ln.get("unit_price"),
+                        ln.get("amount"),
+                        ln.get("tax_rate"),
+                    ),
+                )
+            current_lines = lines
+        else:
+            current_lines = conn.execute(
+                "select line_no, description, quantity, unit_price, amount, tax_rate from bill_lines where bill_id = %s and org_id = %s order by line_no",
+                (bill_id, org_id),
+            ).fetchall()
+
+        checks, meta = validate_bill(fields, current_lines, meta)
+        conn.execute(
+            """update bills set
+               vendor_name=%s, vendor_tax_id=%s, invoice_number=%s, invoice_date=%s, due_date=%s,
+               currency=%s, subtotal=%s, tax_amount=%s, total=%s, po_reference=%s,
+               bank_iban=%s, bank_account=%s, bank_swift=%s,
+               field_meta=%s, checks=%s, updated_at=now()
+               where id = %s and org_id = %s""",
+            (
+                *[fields[f] for f in HEADER_FIELDS],
+                Jsonb(meta),
+                Jsonb(checks),
+                bill_id,
+                org_id,
+            ),
+        )
+        return conn.execute("select * from bills where id = %s and org_id = %s", (bill_id, org_id)).fetchone()
+
+
+def promote_bills_to_dataset(
+    pool: ConnectionPool,
+    org_id: str,
+    user_id: str,
+    bill_ids: list[str],
+    *,
+    dataset_id: str | None = None,
+    dataset_name: str | None = None,
+) -> dict[str, Any]:
+    """Promote confirmed bills into a dataset's `invoices` table (existing or newly created)."""
+    if not bill_ids:
+        raise ValueError("No bill IDs provided")
+    if not dataset_id and not dataset_name:
+        raise ValueError("Provide either dataset_id or dataset_name")
+
+    with pool.connection() as conn, conn.transaction():
+        rows = conn.execute(
+            """select b.*, d.status as doc_status
+               from bills b
+               join bill_documents d on d.id = b.document_id
+               where b.org_id = %s and b.id = any(%s::uuid[])""",
+            (org_id, bill_ids),
+        ).fetchall()
+
+        if len(rows) != len(set(bill_ids)):
+            raise ValueError("One or more bills were not found")
+        unconfirmed = [str(r["id"]) for r in rows if r["doc_status"] != "confirmed"]
+        if unconfirmed:
+            raise ValueError(f"Only confirmed bills can be promoted (unconfirmed: {', '.join(unconfirmed)})")
+
+        if dataset_id:
+            ds = conn.execute(
+                "select id, name, row_counts from datasets where id = %s and org_id = %s",
+                (dataset_id, org_id),
+            ).fetchone()
+            if not ds:
+                raise ValueError("Target dataset not found")
+            target_dataset_id = str(ds["id"])
+            target_dataset_name = ds["name"]
+            row_counts = dict(ds["row_counts"] or {})
+        else:
+            target_dataset_id = str(
+                conn.execute(
+                    "insert into datasets (org_id, name, row_counts, created_by) values (%s, %s, %s, %s) returning id",
+                    (org_id, dataset_name, Jsonb({}), user_id),
+                ).fetchone()["id"]
+            )
+            target_dataset_name = dataset_name
+            row_counts = {}
+
+        # Load existing vendors and POs in target dataset for matching
+        vendors = conn.execute(
+            "select vendor_id, name, bank_account from vendors where dataset_id = %s and org_id = %s",
+            (target_dataset_id, org_id),
+        ).fetchall()
+        pos = conn.execute(
+            "select po_id from purchase_orders where dataset_id = %s and org_id = %s",
+            (target_dataset_id, org_id),
+        ).fetchall()
+        po_set = {p["po_id"] for p in pos}
+
+        vendor_by_bank = {re.sub(r"\s+", "", v["bank_account"]).upper(): v["vendor_id"] for v in vendors if v.get("bank_account")}
+        vendor_by_name = {_norm_name(v["name"]): v["vendor_id"] for v in vendors if v.get("name")}
+
+        promoted: list[dict[str, Any]] = []
+        created_vendors = 0
+
+        for r in rows:
+            # Match vendor by bank_iban/bank_account, then normalized name
+            matched_vendor_id = None
+            for bank_key in (r.get("bank_iban"), r.get("bank_account")):
+                if bank_key:
+                    norm_b = re.sub(r"\s+", "", str(bank_key)).upper()
+                    if norm_b in vendor_by_bank:
+                        matched_vendor_id = vendor_by_bank[norm_b]
+                        break
+            if not matched_vendor_id and r.get("vendor_name"):
+                matched_vendor_id = vendor_by_name.get(_norm_name(r["vendor_name"]))
+
+            # If building a standalone dataset with no vendors yet, create a vendor record
+            if not matched_vendor_id and not dataset_id and r.get("vendor_name"):
+                new_vid = f"V-{uuid.uuid4().hex[:6].upper()}"
+                conn.execute(
+                    """insert into vendors (dataset_id, org_id, vendor_id, name, bank_account)
+                       values (%s, %s, %s, %s, %s)""",
+                    (target_dataset_id, org_id, new_vid, r["vendor_name"], r.get("bank_iban") or r.get("bank_account")),
+                )
+                vendor_by_name[_norm_name(r["vendor_name"])] = new_vid
+                matched_vendor_id = new_vid
+                created_vendors += 1
+
+            po_ref = r.get("po_reference")
+            matched_po_id = po_ref if po_ref and po_ref in po_set else po_ref
+
+            # Subtotal (net) preferred per audit rule alignment; fallback to total if subtotal missing
+            amount = r["subtotal"] if r.get("subtotal") is not None else r.get("total")
+            inv_id = f"INV-{str(r['id'])[:8].upper()}"
+
+            conn.execute(
+                """insert into invoices (dataset_id, org_id, invoice_id, invoice_number, po_id, vendor_id, amount, invoice_date)
+                   values (%s, %s, %s, %s, %s, %s, %s, %s)
+                   on conflict (dataset_id, invoice_id) do update set
+                     invoice_number = excluded.invoice_number,
+                     po_id = excluded.po_id,
+                     vendor_id = excluded.vendor_id,
+                     amount = excluded.amount,
+                     invoice_date = excluded.invoice_date""",
+                (
+                    target_dataset_id,
+                    org_id,
+                    inv_id,
+                    r.get("invoice_number"),
+                    matched_po_id,
+                    matched_vendor_id,
+                    amount,
+                    r.get("invoice_date"),
+                ),
+            )
+
+            conn.execute(
+                """update bills set
+                   matched_dataset_id = %s,
+                   matched_vendor_id = %s,
+                   matched_po_id = %s,
+                   promoted_invoice_id = %s,
+                   updated_at = now()
+                   where id = %s and org_id = %s""",
+                (target_dataset_id, matched_vendor_id, matched_po_id, inv_id, r["id"], org_id),
+            )
+            promoted.append({"bill_id": str(r["id"]), "invoice_id": inv_id, "vendor_id": matched_vendor_id})
+
+        inv_count = conn.execute(
+            "select count(*) as c from invoices where dataset_id = %s and org_id = %s",
+            (target_dataset_id, org_id),
+        ).fetchone()["c"]
+        row_counts["invoices"] = inv_count
+        if created_vendors:
+            vend_count = conn.execute(
+                "select count(*) as c from vendors where dataset_id = %s and org_id = %s",
+                (target_dataset_id, org_id),
+            ).fetchone()["c"]
+            row_counts["vendors"] = vend_count
+
+        conn.execute(
+            "update datasets set row_counts = %s where id = %s and org_id = %s",
+            (Jsonb(row_counts), target_dataset_id, org_id),
+        )
+
+    return {
+        "dataset_id": target_dataset_id,
+        "dataset_name": target_dataset_name,
+        "promoted_count": len(promoted),
+        "promoted": promoted,
+        "row_counts": row_counts,
+    }

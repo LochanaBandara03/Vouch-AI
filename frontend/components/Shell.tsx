@@ -9,6 +9,7 @@ import { supabase } from "@/lib/supabase";
 
 const NAV: { href: string; label: string; roles: Role[] }[] = [
   { href: "/audits", label: "Audits", roles: ["admin", "auditor"] },
+  { href: "/bills", label: "Bills (OCR)", roles: ["admin", "auditor"] },
   { href: "/review", label: "Review queue", roles: ["admin", "reviewer"] },
   { href: "/admin", label: "Admin", roles: ["admin"] },
 ];

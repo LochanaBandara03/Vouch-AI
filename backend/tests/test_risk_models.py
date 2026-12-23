@@ -172,7 +172,7 @@ def test_train_with_too_few_labels_writes_nothing(client, db):
 def test_trained_model_is_saved_inactive_and_returned_without_artifact(client, db, monkeypatch):
     result = {"trained": True, "reason": None, "artifact": artifact(), "metrics": {"beats_baseline": False},
               "n_labels": 210, "n_rejected": 40, "train_until": "2026-02-01T00:00:00+00:00", "readiness": {"ready": True}}
-    monkeypatch.setattr(admin_route, "train", lambda labels: result)
+    monkeypatch.setattr(admin_route, "train", lambda labels, engine="logreg": result)
     r = client.post("/admin/risk-model/train")
     body = r.json()
     assert r.status_code == 200 and body["trained"] is True and body["model"]["is_active"] is False

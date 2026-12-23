@@ -105,6 +105,10 @@ class TriageModel:
         z = self.logit(features)
         return 1.0 / (1.0 + math.exp(-z)) if z >= 0 else math.exp(z) / (1.0 + math.exp(z))
 
+    def scores(self, rows: list[Mapping]) -> list[float]:
+        """p_confirm for many feature dicts (same values as score() row by row)."""
+        return [self.score(r) for r in rows]
+
     def score_finding(self, finding: Mapping) -> float | None:
         """p_confirm from a finding's saved triage_features, None when it has none (the queue then
         puts it after scored findings, in risk_score order)."""
@@ -112,9 +116,15 @@ class TriageModel:
         return self.score(feats) if feats else None
 
 
-def load(artifact: Mapping | str) -> TriageModel:
-    """Load an artifact (dict or JSON text). Raises ValueError on a wrong kind, feature set or shape."""
+def load(artifact: Mapping | str):
+    """Load an artifact (dict or JSON text) as a TriageModel (logistic) or a GBMTriageModel (XGBoost or
+    LightGBM). Raises ValueError on a wrong kind, feature set or shape."""
     art = json.loads(artifact) if isinstance(artifact, str) else dict(artifact)
+    from app.triage.gbm import ENGINE_OF_KIND, load_gbm
+    if art.get("kind") in ENGINE_OF_KIND:
+        if art.get("feature_set") != FEATURE_SET:
+            raise ValueError(f"feature set {art.get('feature_set')!r} is not {FEATURE_SET!r}")
+        return load_gbm(art)
     if art.get("kind") != ARTIFACT_KIND:
         raise ValueError(f"not a triage artifact: kind={art.get('kind')!r}")
     if art.get("feature_set") != FEATURE_SET:
@@ -192,11 +202,14 @@ def _describe(name: str, x: float, f: Mapping) -> str | None:
     return None
 
 
-def model_reasons(model: TriageModel, features: Mapping, top: int = 3, min_logit: float = 0.1) -> list[str]:
+def model_reasons(model: TriageModel, features: Mapping, top: int = 3, min_logit: float = 0.1,
+                  contrib: Mapping | None = None) -> list[str]:
     """Up to `top` reasons the model ranked this finding higher, largest contribution first. Only
     contributions that raise the rank and are at least `min_logit` are used, and only those with a
-    plain-text description. Wording is about rank, never about what the reviewer will decide."""
-    contrib = model.contributions(features)
+    plain-text description. Wording is about rank, never about what the reviewer will decide.
+    Pass `contrib` when the contributions are already computed."""
+    if contrib is None:
+        contrib = model.contributions(features)
     derived = derive(features)
     out = []
     for name, c in sorted(contrib.items(), key=lambda kv: (-kv[1], kv[0])):

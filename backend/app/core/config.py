@@ -13,6 +13,10 @@ class Settings(BaseSettings):
     judge_model: str | None = None  # offline judge only (data_gen/judge.py); defaults to a model unlike llm_model
     challenge_max_llm: int = 1  # pending findings per run the challenge agents use the model for; 0 = rules only
     chroma_path: str = "data/chroma"  # policy index on local disk, relative to the backend folder
+    bills_dir: str = "data/bills"  # uploaded invoice PDFs/images on local disk
+    bill_max_mb: int = 10
+    bill_max_pages: int = 10
+    bill_llm: bool = True  # optional grounded LLM fill when GROQ_API_KEY + llm_model are set
     cors_origins: list[str] = ["http://localhost:3000"]
 
 

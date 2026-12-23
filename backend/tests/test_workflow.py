@@ -72,6 +72,17 @@ def setup():
     return store, graph, state, config, labels
 
 
+@pytest.mark.extras_off
+def test_default_detector_runs_rules_and_triage_only(setup):
+    store, graph, state, config, labels = setup
+    graph.invoke(state, config)
+
+    assert not [f for f in store.findings if is_statistical(f["rule_id"])]
+    assert ("statistics", "benford") not in store.steps
+    assert len([f for f in store.findings]) == len(labels)
+    assert all("risk_score" in f for f in store.findings)  # triage features still attached
+
+
 def test_pauses_for_review_then_completes(setup):
     store, graph, state, config, labels = setup
     graph.invoke(state, config)
@@ -142,3 +153,23 @@ def test_challenge_advises_on_every_pending_finding_before_review(setup):
     pending = {f["id"] for f in store.findings if f["status"] == "pending_review"}
     assert set(store.challenges) == pending
     assert {r["recommendation"] for r in store.challenges.values()} == {"unsure"}  # no model: always unsure
+
+
+def test_active_gbm_model_scores_every_finding(setup):
+    """The workflow loads the org's active triage model. An XGBoost artifact sets p_confirm and the model id
+    on every finding; the queue order and the review pause are unchanged."""
+    from app.triage.train import train as train_model
+    from triage_dataset import generate as generate_decisions, to_labels
+
+    decisions = generate_decisions(n=3000, seed=5)
+    artifact = train_model(to_labels(decisions), engine="xgboost",
+                           split_at=decisions.reviewed_at.iloc[2100].isoformat())["artifact"]
+    store, graph, state, config, _ = setup
+    store.active_risk_model = lambda org_id: {"id": "model-1", "artifact": artifact}
+
+    graph.invoke(state, config)
+
+    assert store.findings
+    assert all(f["risk_model_id"] == "model-1" for f in store.findings)
+    assert all(0.0 < f["p_confirm"] < 1.0 for f in store.findings)
+    assert store.status == "awaiting_review"   # the model never changes whether a review is needed
