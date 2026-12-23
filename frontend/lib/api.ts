@@ -147,6 +147,12 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 const json = (method: string, body: unknown) => ({ method, body: JSON.stringify(body) });
 
+export type Notification = {
+  id: string; kind: "review_requested" | "review_nudged" | "review_done" | "run_completed";
+  run_id: string | null; title: string; body: string | null; link: string | null;
+  created_at: string; read_at: string | null;
+};
+
 export const api = {
   me: () => request<Me>("/me"),
   datasets: () => request<Dataset[]>("/datasets"),
@@ -159,6 +165,10 @@ export const api = {
   reviewSummary: () => request<ReviewSummary>("/dashboard/review-summary"),
   findings: (runId: string, status?: string) =>
     request<Finding[]>(`/runs/${runId}/findings${status ? `?status=${encodeURIComponent(status)}` : ""}`),
+  notifications: () => request<{ unread: number; items: Notification[] }>("/notifications"),
+  markNotificationRead: (id: string) => request<{ id: string }>(`/notifications/${id}/read`, { method: "POST" }),
+  markAllNotificationsRead: () => request<{ marked: number }>("/notifications/read-all", { method: "POST" }),
+  nudgeReviewers: (runId: string) => request<{ notified: number }>(`/runs/${runId}/nudge`, { method: "POST" }),
   reviewQueue: () => request<Finding[]>("/findings/review-queue"),
   review: (id: string, decision: "approved" | "rejected", note: string, suppressSimilar = false) =>
     request<ReviewResult>(

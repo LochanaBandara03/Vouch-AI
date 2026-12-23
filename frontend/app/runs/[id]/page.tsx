@@ -23,6 +23,23 @@ function RunDetail() {
   const [error, setError] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
 
+  const [nudging, setNudging] = useState(false);
+  const [nudgeMsg, setNudgeMsg] = useState<{ text: string; ok: boolean } | null>(null);
+  const nudge = async () => {
+    setNudging(true);
+    setNudgeMsg(null);
+    try {
+      const r = await api.nudgeReviewers(id);
+      setNudgeMsg(r.notified === 0
+        ? { text: "There is no other active reviewer to notify.", ok: false }
+        : { text: `Reminder sent to ${r.notified} reviewer${r.notified === 1 ? "" : "s"}.`, ok: true });
+    } catch (e) {
+      setNudgeMsg({ text: (e as Error).message, ok: false });
+    } finally {
+      setNudging(false);
+    }
+  };
+
   const load = useCallback(async () => {
     const [r, f, s] = await Promise.all([
       api.run(id),
@@ -74,6 +91,7 @@ function RunDetail() {
     );
   if (!run) return <p className="text-muted">Loading…</p>;
   const canReview = me.role === "admin" || me.role === "reviewer";
+  const canNudge = (me.role === "admin" || me.role === "auditor") && run.status === "awaiting_review";
 
   return (
     <div className="space-y-6">
@@ -81,7 +99,21 @@ function RunDetail() {
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-lg font-semibold">{run.scope ?? "Full audit"}</h1>
         <StatusBadge status={run.status} />
+        {canNudge && (
+          <button
+            onClick={nudge}
+            disabled={nudging}
+            className="ml-auto rounded-full border border-ink/15 px-4 py-1.5 text-sm hover:bg-paper disabled:opacity-50"
+          >
+            {nudging ? "Sending…" : "Nudge reviewers"}
+          </button>
+        )}
       </div>
+      {nudgeMsg && (nudgeMsg.ok ? (
+        <p role="status" className="rounded-xl bg-sage-soft p-3 text-sm text-ink">{nudgeMsg.text}</p>
+      ) : (
+        <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900">{nudgeMsg.text}</p>
+      ))}
       {refreshError && (
         <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900">
           Could not refresh this run: {refreshError}

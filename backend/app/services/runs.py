@@ -7,6 +7,7 @@ from langgraph.types import Command
 from psycopg_pool import ConnectionPool
 
 from app.core.security import CurrentUser
+from app.services import notifications
 from app.services.lifecycle import sources_for
 
 log = logging.getLogger(__name__)
@@ -31,6 +32,8 @@ def run_graph(graph, pool: ConnectionPool, run_id, payload) -> None:
     except Exception as exc:
         log.exception("Run %s failed", run_id)
         mark_failed(pool, run_id, str(exc))
+        return
+    notifications.safe_after_graph(pool, run_id)  # paused for review, or finished
 
 
 def mark_failed(pool: ConnectionPool, run_id, error: str) -> None:

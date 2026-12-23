@@ -176,6 +176,24 @@ create table audit_runs (
   updated_at   timestamptz not null default now()
 );
 
+
+-- In-app notifications (keep in step with migrations/010_notifications.sql). Browser reads only its own rows.
+create table notifications (
+  id         uuid primary key default gen_random_uuid(),
+  org_id     uuid not null references organizations (id),
+  user_id    uuid not null references profiles (id) on delete cascade,
+  kind       text not null check (kind in ('review_requested', 'review_nudged', 'review_done', 'run_completed')),
+  run_id     uuid references audit_runs (id) on delete cascade,
+  title      text not null,
+  body       text,
+  link       text,
+  created_at timestamptz not null default now(),
+  read_at    timestamptz
+);
+create index notifications_user_idx on notifications (user_id, created_at desc);
+create index notifications_run_idx on notifications (run_id, kind, created_at desc);
+create index notifications_unread_idx on notifications (user_id) where read_at is null;
+
 -- Trained triage models. Saved inactive; an admin activates one (one active per org). API only, no browser policy.
 create table risk_models (
   id           uuid primary key default gen_random_uuid(),
@@ -391,6 +409,7 @@ alter table bill_extractions enable row level security;
 alter table bills            enable row level security;
 alter table bill_lines       enable row level security;
 alter table bill_edits       enable row level security;
+alter table notifications    enable row level security;
 
 create policy org_read on organizations for select using (id = current_org());
 create policy org_read on profiles      for select using (org_id = current_org());
@@ -400,7 +419,8 @@ create policy org_read on findings      for select using (org_id = current_org()
 create policy org_read on agent_steps   for select using (org_id = current_org());
 create policy org_read on suppressions  for select using (org_id = current_org());
 create policy org_read on finding_challenges for select using (org_id = current_org());
+create policy own_read on notifications for select using (user_id = auth.uid());
 
 -- Realtime ---------------------------------------------------------------
 
-alter publication supabase_realtime add table agent_steps, audit_runs;
+alter publication supabase_realtime add table agent_steps, audit_runs, notifications;
