@@ -315,6 +315,23 @@ ones. Findings detected later are scored the same way while a model is active; i
 `p_confirm` stays null and the audit continues. Deactivating clears both columns on pending
 findings and removes the model's reasons. `p_confirm` is not returned by the findings routes.
 
+### 7.5b Notifications
+
+`notifications` (`services/notifications.py`) holds one row per recipient: `org_id`, `user_id`, `kind`, `run_id`,
+`title`, `body`, `link`, `read_at`. The browser reads its own rows (RLS `own_read`, `user_id = auth.uid()`) and
+receives new ones over Realtime; only the backend writes. Sending is outside the graph, so the graph and its
+fakes are unchanged, and a failed send is logged and never fails an audit or a review.
+
+| Kind | Sent to | When |
+|---|---|---|
+| `review_requested` | every active reviewer and admin in the org | `run_graph` returns and the run is `awaiting_review` |
+| `review_nudged` | the same people | an auditor presses "Nudge reviewers" (5 minute cooldown per run) |
+| `review_done` | the auditor who started the run (`audit_runs.created_by`) | the last pending finding is decided and the run resumes |
+| `run_completed` | the same auditor | `run_graph` returns and the run is `completed` |
+
+The person who caused an event is not notified about it. A run with no `created_by` notifies no auditor.
+The bell in the header (`components/NotificationBell.tsx`) shows the unread count; migration `010_notifications.sql`.
+
 ### 7.6 Reviewer suppressions and rule health
 
 A reviewer who rejects a finding may tick "suppress similar" (`suppress_similar` on
@@ -465,6 +482,10 @@ All endpoints except `/health` require `Authorization: Bearer <JWT>`.
 | GET | `/suppressions` | admin, reviewer | The organisation's suppressions, newest first: `id, rule_id, match, reason, created_by, created_by_email, created_at, suppressed_count`. |
 | DELETE | `/suppressions/{id}` | admin | Remove a suppression. `204`, or `404` if not in the organisation. Findings already suppressed are unchanged. |
 | GET | `/rules/health?days=30` | any | `{days, excluded_bulk, note, rules: [{rule_id, description, severity, flagged, confirmed, rejected, pending, suppressed, excluded_bulk, precision}]}`, sorted by rejected. `precision` is null with no decisions. Every catalogue rule appears. `days` 1 to 365. |
+| GET | `/notifications` | any | The caller's own notifications, newest first (latest 50): `{unread, items: [{id, kind, run_id, title, body, link, created_at, read_at}]}`. |
+| POST | `/notifications/{id}/read` | any | Mark one of the caller's notifications read. `404` if not theirs or already read. |
+| POST | `/notifications/read-all` | any | Mark all of the caller's notifications read. Returns `{marked}`. |
+| POST | `/runs/{id}/nudge` | admin, auditor | Remind the org's reviewers about a run. `409` unless the run is `awaiting_review`, `429` if reviewers were notified about it in the last 5 minutes. Returns `{notified}`. |
 | GET | `/admin/users` | admin | Users: `id, email, role, status, requested_role, created_at` |
 | PATCH | `/admin/users/{id}` | admin | Change a user's role. An admin cannot demote themselves. |
 | POST | `/admin/users/{id}/approve` | admin | Set `status` to `active`, keeping the profile's role (the requested role unless an admin changed it). Returns the user, `404` if not in the organisation, idempotent. |

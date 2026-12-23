@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useState } from "react";
 import Logo from "@/components/Logo";
+import NotificationBell from "@/components/NotificationBell";
 import { api, Me, Role } from "@/lib/api";
 import { supabase } from "@/lib/supabase";
 
@@ -97,6 +98,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
         <span className="ml-auto text-sm text-muted">
           {me.email} · {me.role}
         </span>
+        <NotificationBell userId={me.id} />
         <button className="text-sm text-muted hover:text-ink" onClick={signOut}>
           Sign out
         </button>

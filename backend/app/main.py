@@ -7,7 +7,7 @@ from langgraph.checkpoint.postgres import PostgresSaver
 from app.agents.compliance import Embedder
 from app.agents.graph import build_graph
 from app.agents.llm import get_llm
-from app.api.routes import admin, bills, dashboard, datasets, findings, rules, runs, suppressions
+from app.api.routes import admin, bills, dashboard, datasets, findings, notifications, rules, runs, suppressions
 from app.core.config import get_settings
 from app.core.db import make_pool
 from app.services.policy_index import PolicyIndex
@@ -45,5 +45,5 @@ def health():
     return {"status": "ok"}
 
 
-for module in (datasets, runs, findings, dashboard, admin, rules, suppressions, bills):
+for module in (datasets, runs, findings, dashboard, admin, rules, suppressions, bills, notifications):
     app.include_router(module.router)
