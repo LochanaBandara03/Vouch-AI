@@ -1,0 +1,182 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { api, BillSummary, InvoicePreview } from "@/lib/api";
+
+const MAX_BILLS = 900; // the most one upload accepts
+
+type Request = { vendors: File; invoices?: File; ids: string[]; picks: Record<string, string> };
+
+/**
+ * The confirmed OCR invoices chosen for an audit upload, and the check of what the upload would do
+ * with them. `ready` is false while the check is running or has failed.
+ */
+export function useConfirmedInvoices(vendors: File | undefined, invoices: File | undefined) {
+  const [bills, setBills] = useState<BillSummary[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+  // Vendor picks belong to one vendors.csv: a new file starts again.
+  const [picked, setPicked] = useState<{ file?: File; map: Record<string, string> }>({ map: {} });
+  const [result, setResult] = useState<{ request: Request; preview?: InvoicePreview; error?: string } | null>(null);
+
+  useEffect(() => {
+    api.bills("confirmed")
+      .then((b) => setBills(b.filter((x) => x.bill_id)))
+      .catch((e) => setLoadError((e as Error).message));
+  }, []);
+
+  const picks = useMemo(
+    () => Object.fromEntries(Object.entries(picked.file === vendors ? picked.map : {}).filter(([id]) => selected.includes(id))),
+    [picked, vendors, selected],
+  );
+  const request = useMemo(
+    () => (vendors && selected.length ? { vendors, invoices, ids: selected, picks } : null),
+    [vendors, invoices, selected, picks],
+  );
+
+  useEffect(() => {
+    if (!request) return;
+    let stale = false;
+    const form = new FormData();
+    addTo(form, request.ids, request.picks);
+    form.append("vendors", request.vendors);
+    if (request.invoices) form.append("invoices", request.invoices);
+    api.previewInvoices(form)
+      .then((preview) => { if (!stale) setResult({ request, preview }); })
+      .catch((e) => { if (!stale) setResult({ request, error: (e as Error).message }); });
+    return () => { stale = true; };
+  }, [request]);
+
+  const checking = request !== null && result?.request !== request;
+
+  return {
+    bills,
+    loadError,
+    selected,
+    picks,
+    checking,
+    // The last answer stays on screen while a new check runs.
+    preview: request ? result?.preview : undefined,
+    error: request && !checking ? result?.error : undefined,
+    ready: selected.length === 0 || (!checking && !!result?.preview && !!request),
+    toggle: (id: string) => setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id])),
+    selectAll: () => setSelected(bills.map((b) => b.bill_id!).slice(0, MAX_BILLS)),
+    pick: (billId: string, vendorId: string) =>
+      setPicked((prev) => ({ file: vendors, map: { ...(prev.file === vendors ? prev.map : {}), [billId]: vendorId } })),
+    reset: () => { setSelected([]); setPicked({ map: {} }); },
+  };
+}
+
+/** Adds the chosen invoices and vendor picks to an upload or preview form. */
+export function addTo(form: FormData, ids: string[], picks: Record<string, string>) {
+  ids.forEach((id) => form.append("bill_ids", id));
+  form.append("vendor_overrides", JSON.stringify(picks));
+}
+
+export default function ConfirmedInvoices({ state }: { state: ReturnType<typeof useConfirmedInvoices> }) {
+  const { bills, loadError, selected, picks, checking, preview, error } = state;
+
+  if (loadError) return <p className="text-sm text-muted">Confirmed invoices could not be loaded: {loadError}</p>;
+  if (bills.length === 0) return null;
+
+  const general = preview?.warnings.filter((w) => !w.bill_id) ?? [];
+
+  return (
+    <fieldset className="min-w-0 space-y-3 rounded-2xl border border-ink/15 p-4">
+      <legend className="px-1 text-sm font-medium">Confirmed invoices from OCR</legend>
+      <p className="text-sm text-muted">
+        Tick invoices to add them to this dataset. invoices.csv is then optional.
+      </p>
+      <div className="flex gap-4 text-xs">
+        <button type="button" onClick={state.selectAll} className="underline underline-offset-2">
+          Select all ({bills.length})
+        </button>
+        {selected.length > 0 && (
+          <button type="button" onClick={state.reset} className="text-muted underline underline-offset-2">
+            Untick all
+          </button>
+        )}
+      </div>
+      <ul className="max-h-48 space-y-1 overflow-y-auto text-sm">
+        {bills.map((b) => (
+          <li key={b.bill_id}>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={selected.includes(b.bill_id!)} onChange={() => state.toggle(b.bill_id!)} />
+              <span>
+                {b.vendor_name ?? "Unnamed vendor"} · {b.invoice_number ?? "no number"} · {b.currency ?? ""}{" "}
+                {(b.subtotal ?? b.total)?.toFixed(2) ?? "no amount"}
+              </span>
+            </label>
+          </li>
+        ))}
+      </ul>
+
+      {selected.length > 0 && !preview && !error && (
+        <p role="status" className="text-sm text-muted">
+          {checking ? "Checking the invoices…" : "Choose vendors.csv to check these invoices."}
+        </p>
+      )}
+      {error && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900">{error}</p>}
+
+      {preview && !error && (
+        <div className={`space-y-2 ${checking ? "opacity-50" : ""}`} aria-busy={checking}>
+          {general.map((w) => (
+            <p key={w.code} className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{w.message}</p>
+          ))}
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[36rem] text-left text-sm">
+              <thead className="text-xs uppercase text-muted">
+                <tr>
+                  <th className="py-1 pr-3">Invoice</th>
+                  <th className="py-1 pr-3">Name on invoice</th>
+                  <th className="py-1 pr-3 text-right">Amount {preview.currency}</th>
+                  <th className="py-1">Vendor in vendors.csv</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-ink/10">
+                {preview.invoices.map((inv) => {
+                  const warnings = preview.warnings.filter((w) => w.bill_id === inv.bill_id);
+                  const auto = !picks[inv.bill_id];
+                  return (
+                    <tr key={inv.bill_id} className="align-top">
+                      <td className="py-2 pr-3 font-mono text-xs">
+                        {inv.invoice_number ?? "—"}
+                        <div className="text-muted">{inv.invoice_id}</div>
+                      </td>
+                      <td className="py-2 pr-3">
+                        {inv.vendor_name ?? "—"}
+                        {warnings.map((w) => <div key={w.code} className="text-xs text-amber-800">{w.message}</div>)}
+                      </td>
+                      <td className="py-2 pr-3 text-right font-mono text-xs">
+                        {inv.amount == null ? "—" : Number(inv.amount).toFixed(2)}
+                      </td>
+                      <td className="py-2">
+                        {inv.skipped ? (
+                          <span className="font-mono text-xs">{inv.vendor_id}</span>
+                        ) : (
+                          <select
+                            value={picks[inv.bill_id] ?? ""}
+                            onChange={(e) => state.pick(inv.bill_id, e.target.value)}
+                            aria-label={`Vendor for invoice ${inv.invoice_number ?? inv.invoice_id}`}
+                            className="max-w-56 rounded-lg border border-ink/20 bg-mist px-2 py-1 text-xs"
+                          >
+                            <option value="">
+                              {!auto ? "Automatic match" : inv.matched ? `${inv.vendor_id} (matched)` : `New vendor ${inv.vendor_id}`}
+                            </option>
+                            {preview.vendors.map((v) => (
+                              <option key={v.vendor_id} value={v.vendor_id}>{v.vendor_id} · {v.name}</option>
+                            ))}
+                          </select>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </fieldset>
+  );
+}

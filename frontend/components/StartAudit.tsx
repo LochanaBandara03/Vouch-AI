@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import ConfirmedInvoices, { addTo, useConfirmedInvoices } from "@/components/ConfirmedInvoices";
 import { api, Dataset } from "@/lib/api";
 
 const REQUIRED = ["employees", "vendors", "purchase_orders", "invoices", "payments", "journal_entries"];
@@ -18,7 +19,11 @@ export default function StartAudit({ datasets, onImported }: { datasets: Dataset
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const missing = REQUIRED.filter((t) => !files[t]);
+  const confirmed = useConfirmedInvoices(files.vendors, files.invoices);
+
+  // Ticked invoices stand in for invoices.csv.
+  const optional = confirmed.selected.length ? [...OPTIONAL, "invoices"] : OPTIONAL;
+  const missing = REQUIRED.filter((t) => !files[t] && !optional.includes(t));
   const selected = datasetId || datasets[0]?.id || "";
 
   // Each pick adds to what is already chosen, so files can be added one at a time or in a batch.
@@ -42,7 +47,7 @@ export default function StartAudit({ datasets, onImported }: { datasets: Dataset
 
   async function importData(e: React.FormEvent) {
     e.preventDefault();
-    if (busy || missing.length) return;
+    if (busy || missing.length || !confirmed.ready) return;
     setError(null);
     setNotice(null);
     setBusy(true);
@@ -50,11 +55,13 @@ export default function StartAudit({ datasets, onImported }: { datasets: Dataset
       const form = new FormData();
       form.append("name", name.trim());
       for (const [table, file] of Object.entries(files)) form.append(table, file);
+      if (confirmed.selected.length) addTo(form, confirmed.selected, confirmed.picks);
       const created = await api.uploadDataset(form);
       await onImported();
       setDatasetId(created.id);
       setFiles({});
       setIgnored([]);
+      confirmed.reset();
       setNotice(`"${created.name}" imported and selected. Run the audit below.`);
     } catch (err) {
       setError((err as Error).message);
@@ -108,12 +115,13 @@ export default function StartAudit({ datasets, onImported }: { datasets: Dataset
         <ul className="flex flex-wrap gap-2 text-xs" aria-label="Files found">
           {[...REQUIRED, ...OPTIONAL].map((t) => (
             <li key={t} className={`rounded-full px-2.5 py-0.5 ${files[t] ? "bg-sage text-ink" : "border border-ink/25 text-muted"}`}>
-              {t}.csv{OPTIONAL.includes(t) ? " (optional)" : ""}{files[t] ? " ✓" : ""}
+              {t}.csv{optional.includes(t) ? " (optional)" : ""}{files[t] ? " ✓" : ""}
             </li>
           ))}
         </ul>
         {ignored.length > 0 && <p className="text-xs text-muted">Ignored: {ignored.join(", ")}</p>}
-        <button disabled={busy || missing.length > 0 || !name.trim()} className={button}>
+        <ConfirmedInvoices state={confirmed} />
+        <button disabled={busy || missing.length > 0 || !confirmed.ready || !name.trim()} className={button}>
           {busy ? "Working…" : missing.length ? `Missing ${missing.length} file${missing.length > 1 ? "s" : ""}` : "Import dataset"}
         </button>
       </form>

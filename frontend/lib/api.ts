@@ -120,6 +120,17 @@ export type PromoteResult = {
   row_counts: Record<string, number>;
 };
 
+export type InvoicePreview = {
+  invoices: {
+    bill_id: string; invoice_id: string; invoice_number: string | null; po_id: string | null;
+    vendor_id: string; vendor_name: string | null; matched: boolean; skipped: boolean;
+    amount: number | string | null; // text when the row comes from invoices.csv
+  }[];
+  warnings: { code: string; bill_id: string | null; invoice_number: string | null; message: string }[];
+  currency: string | null; csv_count: number;
+  vendors: { vendor_id: string; name: string | null }[];
+};
+
 function describeDetail(detail: unknown): string | null {
   if (typeof detail === "string") return detail;
   if (Array.isArray(detail)) {
@@ -161,6 +172,8 @@ export const api = {
   me: () => request<Me>("/me"),
   datasets: () => request<Dataset[]>("/datasets"),
   uploadDataset: (form: FormData) => request<Dataset>("/datasets", { method: "POST", body: form }),
+  previewInvoices: (form: FormData) =>
+    request<InvoicePreview>("/datasets/preview-invoices", { method: "POST", body: form }),
   runs: () => request<Run[]>("/runs"),
   run: (id: string) => request<Run>(`/runs/${id}`),
   startRun: (dataset_id: string, scope: string | null) =>
