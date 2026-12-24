@@ -184,3 +184,21 @@ def test_bill_lifecycle_transitions():
     check_transition("needs_review", "confirmed")
     with pytest.raises(IllegalBillTransition):
         check_transition("confirmed", "needs_review")
+
+
+@pytest.mark.parametrize("line,expected", [
+    ("Summit Security Consulting", None),
+    ("Penetration Testing Engagement 1 500.00 500.00", None),
+    ("VAT 10% 90.00", None),
+    ("VAT: 12500.00", None),
+    ("Tax ID: US-94-3312098", "US-94-3312098"),
+    ("VAT Reg: DE298374651", "DE298374651"),
+    ("VATReg:DE298374651", "DE298374651"),
+    ("VAT No. GB123456789", "GB123456789"),
+    ("VAT: GB123456789", "GB123456789"),
+    ("VAT Registration Number: GB123456789", "GB123456789"),
+    ("GSTIN 29ABCDE1234F1Z5", "29ABCDE1234F1Z5"),
+    ("TIN: 123-456-789", "123-456-789"),
+])
+def test_vendor_tax_id_needs_a_real_label_and_value(line, expected):
+    assert parse_bill([line], [])["fields"]["vendor_tax_id"] == expected

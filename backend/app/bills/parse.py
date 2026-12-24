@@ -14,6 +14,13 @@ _NON_VENDOR_HINTS = re.compile(
     re.IGNORECASE,
 )
 
+# A whole-word label, then at least 5 characters with a digit that are not a rate or an amount.
+_TAX_ID = re.compile(
+    r"\b(?:tax\s*id|vat(?:\s*(?:reg(?:istration)?\.?(?:\s*(?:no\.?|number))?|no\.?|number|id))?|tin|gstin)\b"
+    r"[:.\s#-]*((?=[A-Za-z-]*\d)[A-Za-z0-9-]{5,})(?![A-Za-z0-9-]|%|[.,]\d)",
+    re.IGNORECASE,
+)
+
 
 def parse_amount(raw: str | None) -> float | None:
     """Parse monetary strings in either 1,234.56 or 1.234,56 format."""
@@ -196,7 +203,7 @@ def parse_bill(lines: list[str], tokens: list[dict[str, Any]]) -> dict[str, Any]
 
         # Tax ID / VAT No
         if not fields["vendor_tax_id"]:
-            m_taxid = re.search(r"(?:tax\s*id|vat\s*(?:no|id|reg)?|tin|gstin)[:.\s#-]*([A-Za-z0-9-]+)", line, re.I)
+            m_taxid = _TAX_ID.search(line)
             if m_taxid:
                 fields["vendor_tax_id"] = m_taxid.group(1).strip()
                 weights["vendor_tax_id"] = 0.95
