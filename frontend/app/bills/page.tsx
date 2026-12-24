@@ -35,6 +35,9 @@ function BillsWorkspace() {
     try {
       const [b, ds] = await Promise.all([api.bills(), api.datasets()]);
       setBills(b);
+      // A selected bill may have been deleted or changed since it was ticked.
+      const usable = new Set(b.filter((x) => x.status === "confirmed").map((x) => x.bill_id));
+      setSelected((prev) => prev.filter((id) => usable.has(id)));
       setDatasets(ds);
       if (ds.length && !datasetId) setDatasetId(ds[0].id);
     } catch (e) {
@@ -102,7 +105,7 @@ function BillsWorkspace() {
 
   function selectAllConfirmed() {
     const ids = bills.filter((b) => b.status === "confirmed" && b.bill_id).map((b) => b.bill_id!);
-    setSelected(ids);
+    setSelected(ids.slice(0, 1000)); // the most one download accepts
   }
 
   async function onDownload(kind: "audit" | "full") {

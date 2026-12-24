@@ -5,6 +5,7 @@ import csv
 import hashlib
 import io
 import re
+import unicodedata
 from decimal import Decimal
 from typing import Any
 
@@ -23,12 +24,13 @@ LINE_COLUMNS = {
 FULL_COLUMNS = ["invoice_id", "vendor_id", *INVOICE_COLUMNS, *LINE_COLUMNS]
 
 # A spreadsheet runs a cell that starts with one of these as a formula.
-_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r", "\n")
 
 
 def norm_name(name: str | None) -> str:
-    """A vendor name without case, spacing or punctuation. Letters of every script are kept."""
-    return re.sub(r"[\W_]", "", (name or "").casefold())
+    """A vendor name without case, spacing or punctuation. Vowel signs in any script are kept."""
+    folded = unicodedata.normalize("NFKC", name or "").casefold()
+    return "".join(ch for ch in folded if unicodedata.category(ch)[0] in "LMN")
 
 
 def _norm_account(account: Any) -> str:

@@ -140,3 +140,20 @@ def test_text_from_a_document_cannot_become_a_spreadsheet_formula():
 def test_bank_accounts_match_across_separators():
     assert match_vendor(bill(vendor_name="Other", bank_account="111-222-333"), VENDORS) == "V002"
     assert match_vendor(bill(vendor_name="Other", bank_iban="de89.3704.0044.0532.0130.00"), VENDORS) == "V001"
+
+
+@pytest.mark.parametrize("one, other", [("කමල", "කාමල"), ("राम", "रामा"), ("கமலா", "கமல")])
+def test_names_differing_only_in_a_vowel_sign_stay_different(one, other):
+    vendors = [{"vendor_id": "V020", "name": one, "bank_account": None}]
+    assert match_vendor(bill(vendor_name=other), vendors) is None
+    assert match_vendor(bill(vendor_name=one), vendors) == "V020"
+    assert temporary_vendor_id(bill(vendor_name=one)) != temporary_vendor_id(bill(vendor_name=other))
+
+
+def test_the_same_name_in_another_unicode_form_matches():
+    vendors = [{"vendor_id": "V021", "name": "Café Nord", "bank_account": None}]
+    assert match_vendor(bill(vendor_name="CAFÉ NORD"), vendors) == "V021"
+
+
+def test_leading_newline_is_escaped():
+    assert read(full_csv([bill(vendor_name="\n=1+1")], {}, []))[0]["vendor_name"] == "'\n=1+1"
