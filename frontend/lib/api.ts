@@ -132,7 +132,7 @@ function describeDetail(detail: unknown): string | null {
   return null;
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function send(path: string, init: RequestInit = {}): Promise<Response> {
   const { data } = await supabase.auth.getSession();
   const headers = new Headers(init.headers);
   if (data.session) headers.set("Authorization", `Bearer ${data.session.access_token}`);
@@ -142,7 +142,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const body = await res.json().catch(() => ({}));
     throw new Error(describeDetail(body.detail) ?? `${res.status} ${res.statusText}`);
   }
-  return res.json();
+  return res;
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  return (await send(path, init)).json();
 }
 
 const json = (method: string, body: unknown) => ({ method, body: JSON.stringify(body) });
@@ -215,6 +219,8 @@ export const api = {
     request<{ document_id: string; status: string }>(`/bills/${documentId}/reject`, { method: "POST" }),
   reextractBill: (documentId: string) =>
     request<{ document_id: string; status: string }>(`/bills/${documentId}/reextract`, { method: "POST" }),
+  exportBills: async (bill_ids: string[], kind: "audit" | "full", dataset_id?: string) =>
+    (await send("/bills/export", json("POST", { bill_ids, kind, dataset_id: dataset_id || null }))).blob(),
   promoteBills: (bill_ids: string[], opts: { dataset_id?: string; dataset_name?: string }) =>
     request<PromoteResult>("/bills/promote", json("POST", { bill_ids, ...opts })),
 };

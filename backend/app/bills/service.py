@@ -2,16 +2,23 @@
 from __future__ import annotations
 
 import json
-import re
 import time
 import uuid
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
+from app.bills.export import (
+    audit_csv,
+    full_csv,
+    invoice_id,
+    match_vendor,
+    net_amount,
+    require_one_currency,
+)
 from app.bills.lifecycle import check_transition
 from app.bills.llm_extract import fill_missing_with_llm
 from app.bills.ocr import MIME_EXT, extract_tokens, group_lines
@@ -35,10 +42,6 @@ HEADER_FIELDS = (
     "bank_account",
     "bank_swift",
 )
-
-
-def _norm_name(name: str | None) -> str:
-    return re.sub(r"[^a-z0-9]", "", (name or "").lower())
 
 
 NUMERIC_FIELDS = ("subtotal", "tax_amount", "total")
@@ -378,6 +381,64 @@ def confirm_clean_bills(pool: ConnectionPool, org_id: str, user_id: str, documen
     return [str(document_id) for document_id in confirmed]
 
 
+def _confirmed_bills(conn: Any, org_id: str, bill_ids: list[str]) -> list[dict[str, Any]]:
+    """The organisation's bills with these ids, all of which a person must have confirmed."""
+    rows = conn.execute(
+        """select b.*, d.status as doc_status, d.file_name
+           from bills b
+           join bill_documents d on d.id = b.document_id and d.org_id = b.org_id
+           where b.org_id = %s and b.id = any(%s::uuid[])
+           order by d.created_at, b.id""",
+        (org_id, bill_ids),
+    ).fetchall()
+    if len(rows) != len(set(bill_ids)):
+        raise ValueError("One or more bills were not found")
+    unconfirmed = [r["file_name"] for r in rows if r["doc_status"] != "confirmed"]
+    if unconfirmed:
+        raise ValueError(f"Only confirmed bills can be used (not confirmed: {', '.join(unconfirmed)})")
+    return rows
+
+
+def _dataset_vendors(conn: Any, org_id: str, dataset_id: str) -> list[dict[str, Any]]:
+    return conn.execute(
+        "select vendor_id, name, bank_account from vendors where dataset_id = %s and org_id = %s order by vendor_id",
+        (dataset_id, org_id),
+    ).fetchall()
+
+
+def export_bills_csv(
+    pool: ConnectionPool,
+    org_id: str,
+    bill_ids: list[str],
+    kind: Literal["audit", "full"],
+    *,
+    dataset_id: str | None = None,
+) -> str:
+    """CSV text for confirmed bills: "audit" is invoices.csv, "full" has every extracted value."""
+    with pool.connection() as conn:
+        rows = _confirmed_bills(conn, org_id, bill_ids)
+        vendors: list[dict[str, Any]] = []
+        if dataset_id:
+            if not conn.execute(
+                "select 1 from datasets where id = %s and org_id = %s", (dataset_id, org_id)
+            ).fetchone():
+                raise ValueError("Dataset not found")
+            vendors = _dataset_vendors(conn, org_id, dataset_id)
+        if kind == "audit":
+            return audit_csv(rows, vendors)
+        lines = conn.execute(
+            """select bill_id, line_no, description, quantity, unit_price, amount, tax_rate
+               from bill_lines where org_id = %s and bill_id = any(%s::uuid[])
+               order by bill_id, line_no""",
+            (org_id, bill_ids),
+        ).fetchall()
+
+    lines_by_bill: dict[str, list[dict[str, Any]]] = {}
+    for line in lines:
+        lines_by_bill.setdefault(str(line["bill_id"]), []).append(line)
+    return full_csv(rows, lines_by_bill, vendors)
+
+
 def promote_bills_to_dataset(
     pool: ConnectionPool,
     org_id: str,
@@ -394,19 +455,7 @@ def promote_bills_to_dataset(
         raise ValueError("Provide either dataset_id or dataset_name")
 
     with pool.connection() as conn, conn.transaction():
-        rows = conn.execute(
-            """select b.*, d.status as doc_status
-               from bills b
-               join bill_documents d on d.id = b.document_id
-               where b.org_id = %s and b.id = any(%s::uuid[])""",
-            (org_id, bill_ids),
-        ).fetchall()
-
-        if len(rows) != len(set(bill_ids)):
-            raise ValueError("One or more bills were not found")
-        unconfirmed = [str(r["id"]) for r in rows if r["doc_status"] != "confirmed"]
-        if unconfirmed:
-            raise ValueError(f"Only confirmed bills can be promoted (unconfirmed: {', '.join(unconfirmed)})")
+        rows = _confirmed_bills(conn, org_id, bill_ids)
 
         if dataset_id:
             ds = conn.execute(
@@ -428,34 +477,29 @@ def promote_bills_to_dataset(
             target_dataset_name = dataset_name
             row_counts = {}
 
-        # Load existing vendors and POs in target dataset for matching
-        vendors = conn.execute(
-            "select vendor_id, name, bank_account from vendors where dataset_id = %s and org_id = %s",
-            (target_dataset_id, org_id),
+        # Bills promoted here earlier count too: the dataset's amounts must stay in one currency.
+        # Found through the invoice rows, because promoting a bill elsewhere moves its matched_dataset_id.
+        earlier = conn.execute(
+            """select distinct b.currency from invoices i
+               join bills b on b.org_id = i.org_id and i.invoice_id = 'INV-' || upper(left(b.id::text, 8))
+               where i.org_id = %s and i.dataset_id = %s and not (b.id = any(%s::uuid[]))""",
+            (org_id, target_dataset_id, bill_ids),
         ).fetchall()
+        require_one_currency([r.get("currency") for r in [*rows, *earlier]])
+
+        # Load existing vendors and POs in target dataset for matching
+        vendors = _dataset_vendors(conn, org_id, target_dataset_id)
         pos = conn.execute(
             "select po_id from purchase_orders where dataset_id = %s and org_id = %s",
             (target_dataset_id, org_id),
         ).fetchall()
         po_set = {p["po_id"] for p in pos}
 
-        vendor_by_bank = {re.sub(r"\s+", "", v["bank_account"]).upper(): v["vendor_id"] for v in vendors if v.get("bank_account")}
-        vendor_by_name = {_norm_name(v["name"]): v["vendor_id"] for v in vendors if v.get("name")}
-
         promoted: list[dict[str, Any]] = []
         created_vendors = 0
 
         for r in rows:
-            # Match vendor by bank_iban/bank_account, then normalized name
-            matched_vendor_id = None
-            for bank_key in (r.get("bank_iban"), r.get("bank_account")):
-                if bank_key:
-                    norm_b = re.sub(r"\s+", "", str(bank_key)).upper()
-                    if norm_b in vendor_by_bank:
-                        matched_vendor_id = vendor_by_bank[norm_b]
-                        break
-            if not matched_vendor_id and r.get("vendor_name"):
-                matched_vendor_id = vendor_by_name.get(_norm_name(r["vendor_name"]))
+            matched_vendor_id = match_vendor(r, vendors)
 
             # If building a standalone dataset with no vendors yet, create a vendor record
             if not matched_vendor_id and not dataset_id and r.get("vendor_name"):
@@ -465,16 +509,16 @@ def promote_bills_to_dataset(
                        values (%s, %s, %s, %s, %s)""",
                     (target_dataset_id, org_id, new_vid, r["vendor_name"], r.get("bank_iban") or r.get("bank_account")),
                 )
-                vendor_by_name[_norm_name(r["vendor_name"])] = new_vid
+                vendors.append({"vendor_id": new_vid, "name": r["vendor_name"],
+                                "bank_account": r.get("bank_iban") or r.get("bank_account")})
                 matched_vendor_id = new_vid
                 created_vendors += 1
 
             po_ref = r.get("po_reference")
             matched_po_id = po_ref if po_ref and po_ref in po_set else po_ref
 
-            # Subtotal (net) preferred per audit rule alignment; fallback to total if subtotal missing
-            amount = r["subtotal"] if r.get("subtotal") is not None else r.get("total")
-            inv_id = f"INV-{str(r['id'])[:8].upper()}"
+            amount = net_amount(r)
+            inv_id = invoice_id(r)
 
             conn.execute(
                 """insert into invoices (dataset_id, org_id, invoice_id, invoice_number, po_id, vendor_id, amount, invoice_date)

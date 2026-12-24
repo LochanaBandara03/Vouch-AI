@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, Field
@@ -15,6 +15,7 @@ from app.bills.service import (
     HEADER_FIELDS,
     confirm_clean_bills,
     duplicate_keys,
+    export_bills_csv,
     extract_document,
     is_duplicate,
     mark_confirmed,
@@ -58,6 +59,12 @@ class PromoteBillsBody(BaseModel):
     bill_ids: list[str]
     dataset_id: str | None = None
     dataset_name: str | None = None
+
+
+class ExportBillsBody(BaseModel):
+    bill_ids: list[uuid.UUID] = Field(min_length=1, max_length=1000)
+    kind: Literal["audit", "full"]
+    dataset_id: uuid.UUID | None = None
 
 
 @router.post("", status_code=202)
@@ -413,6 +420,28 @@ def delete_bill(
             raise HTTPException(404, "Bill document not found")
     _get_file_store().delete(doc["file_path"])
     return {"deleted": document_id}
+
+
+@router.post("/export")
+def export_bills(
+    body: ExportBillsBody,
+    user: CurrentUser = Depends(require_role("admin", "auditor")),
+    pool: ConnectionPool = Depends(get_pool),
+):
+    """Download confirmed invoices as CSV. A dataset, if given, supplies the vendor IDs."""
+    try:
+        text = export_bills_csv(
+            pool,
+            user.org_id,
+            [str(i) for i in body.bill_ids],
+            body.kind,
+            dataset_id=str(body.dataset_id) if body.dataset_id else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    name = "invoices.csv" if body.kind == "audit" else "invoices_full.csv"
+    return Response(content=text.encode("utf-8"), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @router.post("/promote")
