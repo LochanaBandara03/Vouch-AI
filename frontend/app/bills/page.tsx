@@ -134,7 +134,6 @@ function BillsWorkspace() {
   const clean = bills.filter((b) => b.clean).slice(0, 1000);
   const cleanIds = clean.map((b) => b.document_id);
   const cleanList = clean
-    .slice(0, 10)
     .map((b) => `${b.vendor_name} · ${b.invoice_number} · ${b.currency} ${b.total?.toFixed(2)}`)
     .join("\n");
   const toReview = bills.filter((b) => b.status === "needs_review").length;
@@ -182,8 +181,7 @@ function BillsWorkspace() {
       <ConfirmDialog
         open={askConfirm}
         title="Confirm without opening?"
-        message={`These will be marked confirmed using the extracted values:\n\n${cleanList}` +
-          (clean.length > 10 ? `\n…and ${clean.length - 10} more` : "")}
+        message={`These ${clean.length} will be marked confirmed using the extracted values:\n\n${cleanList}`}
         confirmLabel="Confirm"
         onConfirm={onConfirmClean}
         onCancel={() => setAskConfirm(false)}

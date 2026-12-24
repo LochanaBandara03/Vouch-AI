@@ -392,3 +392,20 @@ def test_a_badly_scanned_value_keeps_its_low_score(written, key):
 def test_an_unchanged_value_compares_equal_and_is_json_safe(field, stored, sent):
     assert plain_value(field, stored) == plain_value(field, sent)
     json.dumps(plain_value(field, stored))
+
+
+@pytest.mark.parametrize("subtotal,tax,total,values,clean", [
+    ("1 200.00", "180.00", "1 380.00", (1200, 180, 1380), False),   # a space could also separate columns
+    ("1 200,00", "180,00", "1 380,00", (1200, 180, 1380), False),
+    ("2'450.00", "198.45", "2'648.45", (2450, 198.45, 2648.45), True),
+    ("12 000 000.00", "1.00", "12 000 001.00", (12000000, 1, 12000001), False),
+])
+def test_space_and_apostrophe_thousands_keep_their_leading_digits(subtotal, tax, total, values, clean):
+    lines = ["Acme Ltd", "Invoice No: A-1", "Date: 2026-11-01", "Currency: CHF",
+             f"Subtotal: {subtotal}", f"Tax: {tax}", f"Total: {total}"]
+    tokens = [{"page": 1, "text": line, "score": 1.0, "bbox": None, "source": "text_layer"} for line in lines]
+    parsed = parse_bill(lines, tokens)
+    fields = parsed["fields"]
+    assert (fields["subtotal"], fields["tax_amount"], fields["total"]) == values
+    checks, meta = validate_bill(fields, parsed["lines"], parsed["field_meta"])
+    assert is_clean(fields, meta, checks) is clean

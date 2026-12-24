@@ -144,7 +144,11 @@ def _make_meta(value: Any, method_weight: float, tokens: list[dict[str, Any]]) -
 
 
 def _extract_amounts_on_line(line: str) -> list[float]:
-    matches = re.findall(r"(?<!\d)(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})|\d+[.,]\d{2})(?!\d)", line)
+    matches = re.findall(
+        r"(?<!\d)(\d{1,3}(?:[ '’\u00a0\u202f]\d{3})+[.,]\d{2}"  # 1 200,00 and 2'450.00
+        r"|\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})|\d+[.,]\d{2})(?!\d)",
+        line,
+    )
     out = []
     for m in matches:
         val = parse_amount(m)
@@ -251,22 +255,24 @@ def parse_bill(lines: list[str], tokens: list[dict[str, Any]]) -> dict[str, Any]
         # Subtotal / Tax / Total
         amts = _extract_amounts_on_line(line)
         if amts:
+            # "1 200.00" may be one amount or two columns, so a person has to look.
+            certain = 0.7 if re.search(r"\d[ \u00a0\u202f]\d{3}[.,]\d{2}(?!\d)", line) else 0.95
             # "Total (incl. VAT)" is the total; "Total includes VAT of" states the tax.
             total_with_tax = re.match(r"(grand)?total(amount)?(due|payable)?[(\[]?incl(?!ude)", compact)
             # A smaller "total incl. tax" after the total is the tax it includes.
             if total_with_tax and fields["total"] is not None and amts[-1] < fields["total"]:
                 fields["tax_amount"] = amts[-1]
-                weights["tax_amount"] = 0.95
+                weights["tax_amount"] = certain
             elif any(k in compact for k in ("subtotal", "netamount", "totalbeforetax", "totalexcl")):
                 fields["subtotal"] = amts[-1]
-                weights["subtotal"] = 0.95
+                weights["subtotal"] = certain
             elif any(k in compact for k in ("vat", "gst", "tax")) and "taxid" not in compact and not total_with_tax:
                 if fields["tax_amount"] is None:
                     fields["tax_amount"] = amts[-1]
-                    weights["tax_amount"] = 0.95
+                    weights["tax_amount"] = certain
             elif any(k in compact for k in ("grandtotal", "totaldue", "amountdue", "total")):
                 fields["total"] = amts[-1]
-                weights["total"] = 0.95
+                weights["total"] = certain
             elif any(k in compact for k in ("amountpayable", "balancedue")) and "previous" not in compact:
                 amount_payable = amts[-1]
 
