@@ -30,7 +30,7 @@ def invoices(*rows):
     return pd.DataFrame(rows, columns=["invoice_id", "invoice_number", "vendor_id", "amount"])
 
 
-def testinvoice_keys_ignore_case_separators_and_leading_zeros():
+def test_invoice_keys_ignore_case_separators_and_leading_zeros():
     assert invoice_key("001234") == invoice_key("1234") == invoice_key("001-234") == "1234"
     assert invoice_key("ab-12") == "AB12"
     assert invoice_key(None) == invoice_key(float("nan")) == ""

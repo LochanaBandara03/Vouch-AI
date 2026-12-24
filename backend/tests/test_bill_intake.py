@@ -4,7 +4,9 @@ from __future__ import annotations
 from decimal import Decimal
 
 import pytest
+from fastapi import HTTPException
 
+from app.api.routes.datasets import _overrides, _parse
 from app.bills.intake import add_confirmed_invoices
 from app.services.tables import TABLES
 from tests.test_bill_export import VENDORS, bill
@@ -96,3 +98,24 @@ def test_combining_with_invoices_csv_says_its_currency_cannot_be_checked():
     _, _, warnings = add_confirmed_invoices([csv_row()], [bill()], VENDORS, {})
     assert codes(warnings) == ["currency_unchecked"]
     assert "USD" in warnings[0]["message"] and warnings[0]["bill_id"] is None
+
+
+def test_a_skipped_invoice_with_an_unlisted_vendor_is_not_matched_and_says_the_pick_is_ignored():
+    existing = [csv_row(invoice_id="INV-3F2A9C1E", vendor_id="NEW-AAAA")]
+    _, preview, warnings = add_confirmed_invoices(existing, [bill()], VENDORS, {str(bill()["id"]): "V002"})
+    assert preview[0]["matched"] is False
+    assert "picked V002 is not used" in warnings[0]["message"]
+
+
+@pytest.mark.parametrize("raw", [b"invoice_id,po_id\n\xe9,1\n", b"invoice_id\n" + b"a" * 200_000], ids=["latin-1", "huge field"])
+def test_an_unreadable_csv_is_a_422_not_a_crash(raw):
+    with pytest.raises(HTTPException) as err:
+        _parse("invoices", raw)
+    assert err.value.status_code == 422
+
+
+@pytest.mark.parametrize("raw", ["[" * 200_000, '{"a": ' + "1" * 5000 + "}", "nope", "[]"], ids=["too deep", "number too long", "not json", "not an object"])
+def test_bad_vendor_overrides_are_a_422(raw):
+    with pytest.raises(HTTPException) as err:
+        _overrides(raw)
+    assert err.value.status_code == 422

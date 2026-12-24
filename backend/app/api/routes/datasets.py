@@ -33,12 +33,15 @@ def list_datasets(user: CurrentUser = Depends(get_current_user), pool: Connectio
 
 def _parse(table: str, raw: bytes) -> list[list]:
     columns = list(TABLES[table])
-    reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
-    present = reader.fieldnames or []
+    try:
+        reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
+        present, records = reader.fieldnames or [], list(reader)
+    except (UnicodeDecodeError, csv.Error):
+        raise HTTPException(422, f"{table}.csv is not a readable UTF-8 CSV file")
     missing = [c for c in columns if c not in present and c not in OPTIONAL_COLUMNS.get(table, ())]
     if missing:
         raise HTTPException(422, f"{table}.csv is missing columns: {', '.join(missing)}")
-    return [[(row.get(c) or None) for c in columns] for row in reader]
+    return [[(row.get(c) or None) for c in columns] for row in records]
 
 
 MAX_BILLS = 900  # a multipart form takes 1000 fields, and each id is one
@@ -48,7 +51,7 @@ def _overrides(raw: str) -> dict[str, str]:
     """The vendor picks, sent as a JSON object of bill id to vendor id."""
     try:
         picks = json.loads(raw or "{}")
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):  # not JSON, a number too long to read, or nested too deep
         picks = None
     if not isinstance(picks, dict) or not all(isinstance(v, str) for v in picks.values()):
         raise HTTPException(422, "vendor_overrides must be a JSON object of bill id to vendor id")

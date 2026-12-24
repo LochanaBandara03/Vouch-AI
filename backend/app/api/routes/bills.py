@@ -320,7 +320,8 @@ def confirm_bill(
 ):
     with pool.connection() as conn, conn.transaction():
         doc = conn.execute(
-            "select status from bill_documents where id = %s and org_id = %s",
+            # Locked, so an edit in flight finishes before the checks below are read.
+            "select status from bill_documents where id = %s and org_id = %s for update",
             (document_id, user.org_id),
         ).fetchone()
         if not doc:

@@ -43,23 +43,25 @@ def add_confirmed_invoices(
         row = audit_row(bill, vendors, picked)
         # The same ID means the same bill, downloaded earlier: loading it twice would fake a duplicate.
         in_csv = csv_by_id.get(row["invoice_id"])
+        row_vendor = in_csv[AUDIT_COLUMNS.index("vendor_id")] if in_csv else row["vendor_id"]
         entry = (dict(zip(AUDIT_COLUMNS, in_csv)) if in_csv else row) | {
             "bill_id": str(bill["id"]),
             "vendor_name": bill.get("vendor_name"),
-            "matched": bool(in_csv or picked or match_vendor(bill, vendors)),
+            "matched": row_vendor in known if in_csv else bool(picked or match_vendor(bill, vendors)),
             "skipped": bool(in_csv),
         }
         preview.append(entry)
         if entry["skipped"]:
+            ignored = f". The vendor you picked {picked} is not used: change it in invoices.csv" if picked else ""
             warn("already_in_invoices_csv", entry,
-                 f"{entry['invoice_id']} is already in invoices.csv; that row is used and it is not added again")
+                 f"{entry['invoice_id']} is already in invoices.csv; that row is used and it is not added again{ignored}")
             continue
         rows.append([row[c] for c in AUDIT_COLUMNS])
         if not entry["matched"]:
             warn("unmatched_vendor", entry,
                  f"{entry['vendor_name'] or 'An unnamed vendor'} is not in vendors.csv and gets the ID {row['vendor_id']}")
 
-    # Compared the way the audit compares them, so "INV 001" and "inv-1" are one number.
+    # Written differently but equal to the audit ("INV 001", "inv-1") counts, whichever the vendor.
     counts = Counter(invoice_key(row[number_at]) for row in [*csv_rows, *rows])
     for entry in preview:
         key = invoice_key(entry["invoice_number"])
