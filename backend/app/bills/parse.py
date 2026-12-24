@@ -10,20 +10,37 @@ CURRENCY_CODES = {"USD", "EUR", "GBP", "INR", "SGD", "AED", "CAD", "AUD", "JPY",
 CURRENCY_SYMBOLS = {"€": "EUR", "£": "GBP", "₹": "INR", "S$": "SGD", "$": "USD"}
 
 _NON_VENDOR_HINTS = re.compile(
-    r"^(tax\s*invoice|invoice|bill|receipt|statement|page\s+\d|date|po\s*#|purchase\s*order)",
+    r"^(tax\s*invoice|invoice|bill|receipt|statement|page\s+\d|date|po\s*#|purchase\s*order"
+    r"|(?:original|duplicate)(?:\s+(?:for\s+recipient|copy))?\s*$|copy\s*$|(?:ship|sold)\s*to\s*:)",
     re.IGNORECASE,
 )
 
-# A tax ID label (OCR often glues it to the value), then 5+ characters including a digit.
+# Amounts written as "USD1250" must not pass for an ID after a bare "VAT:".
+_CURRENCY_ALT = "|".join(sorted(CURRENCY_CODES | {"LKR"}))
+
+# A tax ID label (OCR often glues it to the words around it), then 5+ characters including a digit.
 # A bare "VAT" needs a colon, # or a country-coded value, so VAT rates and amounts are skipped.
 _TAX_ID = re.compile(
-    r"\b(?:"
+    r"(?:"
     r"(?:tax\s*id(?:entification)?|gstin)(?:\s*(?:no\.?|number))?"
-    r"|tin(?:\s*(?:no\.?|number)|(?=[\s:#]))"
-    r"|s?vat(?:[\s-]*(?:reg(?:istration)?\.?(?:\s*(?:no\.?|number))?|no\.?|number|code"
-    r"|id(?:entification)?(?:\s*(?:no\.?|number))?)|(?=\s*[:#])|(?=\s+[a-z]{2}\d{7}))"
+    r"|(?:\b|_|(?<=[a-z])(?=(?-i:TIN)\s*[:#]))tin(?:\s*(?:no\.?|number)|(?=[\s:#])|(?=[.-]?\d[\d-]{7,}))"
+    r"|(?:(?<![a-z])|(?<=supplier)|(?<=vendor)|(?<=company))s?vat(?:[\s-]*(?:reg(?:istration)?\.?(?:\s*(?:no\.?|number))?|no\.?|number|code"
+    r"|id(?:entification)?(?:\s*(?:no\.?|number))?)|(?=\s*[:#](?!\s*(?:" + _CURRENCY_ALT + r")\s*\d))|(?=\s+[a-z]{2}[a-z0-9]{0,2}\d{7}))"
     r")"
     r"[:.\s#-]*((?=[A-Za-z-]*\d)[A-Za-z0-9-]{5,})(?![A-Za-z0-9-]|%|[.,]\d)",
+    re.IGNORECASE,
+)
+
+
+# A line that names the seller outright wins over the top-of-page guess.
+_VENDOR_LABEL = re.compile(r"^\s*(?:supplier|vendor|seller)(?:\s*name)?\s*:\s*(.*[A-Za-z]{2}.*)$", re.IGNORECASE)
+
+_NUMBER = r"[A-Za-z0-9-]+(?:/(?!(?:date|ref|dt)\b)[A-Za-z0-9-]+)*"
+
+# Where a second column starts on the same text line as the seller's name.
+_NEXT_LABEL = re.compile(
+    r"\s+(?=(?:invoice(?:\s*(?:no|number|date))?\.?|date|due\s*date|buyer|bill\s*to|tin|vat(?:\s*(?:no|reg))?\.?"
+    r"|tax\s*id|po(?:\s*(?:ref|number|no))?\.?|tel|phone|email)\s*[:#])",
     re.IGNORECASE,
 )
 
@@ -146,13 +163,19 @@ def parse_bill(lines: list[str], tokens: list[dict[str, Any]]) -> dict[str, Any]
     weights: dict[str, float] = {}
     date_ambiguous = False
 
-    # 1. Vendor name: top-of-page heuristic (first non-label, non-empty line)
-    for line in lines[:8]:
-        clean = line.strip()
-        if len(clean) >= 3 and not _NON_VENDOR_HINTS.match(clean) and not re.match(r"^[\d\W]+$", clean):
-            fields["vendor_name"] = clean
-            weights["vendor_name"] = 0.7
+    # 1. Vendor name: a labelled line, else the first non-label, non-empty line at the top
+    for line in lines:
+        if m_vendor := _VENDOR_LABEL.match(line):
+            fields["vendor_name"] = _NEXT_LABEL.split(m_vendor.group(1))[0].strip()
+            weights["vendor_name"] = 0.95
             break
+    if not fields["vendor_name"]:
+        for line in lines[:8]:
+            clean = line.strip()
+            if len(clean) >= 3 and not _NON_VENDOR_HINTS.match(clean) and not re.match(r"^[\d\W]+$", clean):
+                fields["vendor_name"] = clean
+                weights["vendor_name"] = 0.7
+                break
 
     full_text = "\n".join(lines)
 
@@ -170,15 +193,16 @@ def parse_bill(lines: list[str], tokens: list[dict[str, Any]]) -> dict[str, Any]
                 break
 
     # 3. Line-by-line label-anchored extraction (tolerant of dropped spaces from OCR)
+    amount_payable = None  # used only when the invoice has no "Total" line
     for line in lines:
         compact = re.sub(r"\s+", "", line).lower()
 
         # Invoice number
         if not fields["invoice_number"]:
-            m = re.search(r"(?:invoiceno|invoice#|invno|inv#|billno|invoicenumber)[:.\s#-]*([A-Z0-9-]+)", compact, re.I)
+            m = re.search(r"(?:invoiceno|invoice#|invno|inv#|billno|invoicenumber)[:.\s#-]*(" + _NUMBER + r")", compact, re.I)
             if m:
                 # Re-extract preserving original case from line
-                m_orig = re.search(r"(?:invoice\s*no\.?|invoice\s*#|inv\s*no\.?|inv\s*#|bill\s*no\.?|invoice\s*number)[:.\s#-]*([A-Za-z0-9-]+)", line, re.I)
+                m_orig = re.search(r"(?:invoice\s*no\.?|invoice\s*#|inv\s*no\.?|inv\s*#|bill\s*no\.?|invoice\s*number)[:.\s#-]*(" + _NUMBER + r")", line, re.I)
                 fields["invoice_number"] = (m_orig.group(1) if m_orig else m.group(1)).strip()
                 weights["invoice_number"] = 0.95
 
@@ -217,16 +241,24 @@ def parse_bill(lines: list[str], tokens: list[dict[str, Any]]) -> dict[str, Any]
         # Subtotal / Tax / Total
         amts = _extract_amounts_on_line(line)
         if amts:
-            if "subtotal" in compact or "netamount" in compact:
+            # "Total (incl. VAT)" is the total; "Total includes VAT of" states the tax.
+            total_with_tax = re.match(r"(grand)?total(amount)?(due|payable)?[(\[]?incl(?!ude)", compact)
+            # A smaller "total incl. tax" after the total is the tax it includes.
+            if total_with_tax and fields["total"] is not None and amts[-1] < fields["total"]:
+                fields["tax_amount"] = amts[-1]
+                weights["tax_amount"] = 0.95
+            elif any(k in compact for k in ("subtotal", "netamount", "totalbeforetax", "totalexcl")):
                 fields["subtotal"] = amts[-1]
                 weights["subtotal"] = 0.95
-            elif any(k in compact for k in ("vat", "gst", "tax")) and "taxid" not in compact and "subtotal" not in compact:
+            elif any(k in compact for k in ("vat", "gst", "tax")) and "taxid" not in compact and not total_with_tax:
                 if fields["tax_amount"] is None:
                     fields["tax_amount"] = amts[-1]
                     weights["tax_amount"] = 0.95
-            elif any(k in compact for k in ("grandtotal", "totaldue", "amountdue", "total")) and "subtotal" not in compact:
+            elif any(k in compact for k in ("grandtotal", "totaldue", "amountdue", "total")):
                 fields["total"] = amts[-1]
                 weights["total"] = 0.95
+            elif any(k in compact for k in ("amountpayable", "balancedue")) and "previous" not in compact:
+                amount_payable = amts[-1]
 
         # Bank IBAN / SWIFT / Account
         if not fields["bank_iban"]:
@@ -242,10 +274,23 @@ def parse_bill(lines: list[str], tokens: list[dict[str, Any]]) -> dict[str, Any]
                 weights["bank_swift"] = 0.95
 
         if not fields["bank_account"] and ("account" in compact or "acct" in compact):
-            m_acc = re.search(r"(?:bank\s*account|account\s*no\.?|acct\s*#?)[:.\s#-]*([A-Za-z0-9-]{6,24})", line, re.I)
+            m_acc = re.search(r"(?:(?:bank\s*)?account(?:\s*(?:no\.?|number))?|acct\s*#?)[:.\s#-]*((?=[A-Za-z-]*\d)[A-Za-z0-9-]{6,24})", line, re.I)
             if m_acc:
                 fields["bank_account"] = m_acc.group(1).strip()
                 weights["bank_account"] = 0.9
+
+    if fields["total"] is None and amount_payable is not None:
+        fields["total"] = amount_payable
+        weights["total"] = 0.95
+
+    # A bare "Reference:" is the invoice number only when nothing is labelled as one
+    if not fields["invoice_number"]:
+        for line in lines:
+            if m_ref := re.match(r"\s*reference(?:\s*(?:no\.?|number))?\s*[:#]\s*(?!PO[-_]?\d)([A-Za-z0-9/-]*\d[A-Za-z0-9/-]*)",
+                                 line, re.I):
+                fields["invoice_number"] = m_ref.group(1)
+                weights["invoice_number"] = 0.75
+                break
 
     # Fallback date anywhere in text
     if not fields["invoice_date"]:
@@ -257,12 +302,13 @@ def parse_bill(lines: list[str], tokens: list[dict[str, Any]]) -> dict[str, Any]
                 date_ambiguous = amb
                 break
 
-    # 4. Line items heuristic: description + 2..3 numbers where qty * unit_price ~= amount
+    # 4. Line items heuristic: description + 2..3 numbers where qty * unit_price ~= amount (rate columns are ignored)
     parsed_lines: list[dict[str, Any]] = []
     for line in lines:
         if any(k in line.lower() for k in ("subtotal", "total", "tax", "vat", "gst", "balance", "amount due")):
             continue
-        raw_nums = re.findall(r"(?<!\d)(?:\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})|\d+[.,]\d{2}|\d+)(?!\d)", line)
+        no_rates = re.sub(r"\d+(?:[.,]\d+)?\s*%", "", line)
+        raw_nums = re.findall(r"(?<!\d)(?:\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})|\d+[.,]\d{2}|\d+)(?!\d)", no_rates)
         nums = [v for m in raw_nums if (v := parse_amount(m)) is not None]
         if len(nums) >= 3:
             qty, unit_p, amt = nums[-3], nums[-2], nums[-1]

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+from pathlib import Path
 
 import pytest
 from PIL import Image, ImageDraw
@@ -214,6 +215,110 @@ def test_bill_lifecycle_transitions():
     ("VAT 18PCT 90.00", None),
     ("VAT INV-2024-001", None),
     ("Tinted Glass Panel 40000", None),
+    ("VendorTaxID:US-94-3312098", "US-94-3312098"),
+    ("SupplierVATNo:GB123456789", "GB123456789"),
+    ("CompanyTIN:123456789", "123456789"),
+    ("Vendor_TIN: 123456789", "123456789"),
+    ("TIN123456789", "123456789"),
+    ("TIN.123456789", "123456789"),
+    ("TIN-123-456-789", "123-456-789"),
+    ("VAT ATU12345678", "ATU12345678"),
+    ("VAT ESB12345678", "ESB12345678"),
+    ("VAT FRXX123456789", "FRXX123456789"),
+    ("VAT: USD1250", None),
+    ("VAT: LKR12500", None),
 ])
 def test_vendor_tax_id_needs_a_real_label_and_value(line, expected):
     assert parse_bill([line], [])["fields"]["vendor_tax_id"] == expected
+
+
+SAMPLES = Path(__file__).resolve().parents[2] / "data_gen" / "ocr"
+
+# (file, vendor, invoice number, date, currency, subtotal, tax, total, PO, number of line items)
+EXPECTED = [
+    ("01_text_layer_clean", "Apex Cloud Services Ltd", "INV-2026-0101", "2026-10-12", "USD", 1500, 150, 1650, "PO00101", 2),
+    ("02_scanned_image", "Nordic Freight & Logistics", "INV-2026-0204", "2026-10-18", "USD", 900, 90, 990, "PO00204", 1),
+    ("03_european_eur", "Bavaria Precision GmbH", "RE-2026-0309", "2026-10-22", "EUR", 1250, 250, 1500, "PO00309", 1),
+    ("04_scanned_skewed", "Meridian Office Equipment", "INV-2026-0415", "2026-10-28", "GBP", 800, 160, 960, "PO00415", 1),
+    ("05_math_mismatch", "Summit Security Consulting", "INV-2026-0520", "2026-11-02", "USD", 500, 50, 600, "PO00520", 1),
+    ("06_vendor_not_at_top", "Lanka Office Supplies (Pvt) Ltd", "LOS/2026/0611", "2026-11-05", "USD", 630, 113.4, 743.4, "PO00611", 2),
+    ("07_other_labels", "Harbourline Marine Services", "HMS-7734", "2026-11-14", "SGD", 3600, 324, 3924, "PO00714", 2),
+    ("08_extra_columns", "Castlegate Electrical Ltd", "CE-90881", "2026-11-09", "GBP", 435, 87, 522, "PO00808", 2),
+    ("09_two_pages", "Orion Data Centres Inc", "ODC-2026-0917", "2026-11-12", "USD", 4300, 430, 4730, "PO00917", 3),
+    ("10_compact_header", "Greenfield Catering Co", "GC-5521", "2026-11-03", "USD", 1080, 86.4, 1166.4, "PO01021", 2),
+]
+
+
+@pytest.mark.parametrize("name,vendor,number,day,currency,subtotal,tax,total,po,n_lines", EXPECTED,
+                         ids=[row[0] for row in EXPECTED])
+def test_sample_invoice_is_read_correctly(name, vendor, number, day, currency, subtotal, tax, total, po, n_lines):
+    tokens, _, _ = extract_tokens((SAMPLES / f"invoice_{name}.pdf").read_bytes(), "application/pdf")
+    parsed = parse_bill(group_lines(tokens), tokens)
+    fields = parsed["fields"]
+    got = [fields[k] for k in ("vendor_name", "invoice_number", "invoice_date", "currency",
+                               "subtotal", "tax_amount", "total", "po_reference")]
+    assert got == [vendor, number, day, currency, subtotal, tax, total, po]
+    assert len(parsed["lines"]) == n_lines
+    assert sum(line["amount"] for line in parsed["lines"]) == pytest.approx(subtotal)
+
+
+@pytest.mark.parametrize("line,expected", [
+    ("Account Number: 0098213455", "0098213455"),
+    ("Bank Account Number: 0098213455", "0098213455"),
+    ("Bank Account: ACCT-88412099", "ACCT-88412099"),
+    ("Account Holder: Harbourline", None),
+])
+def test_bank_account_is_the_number_not_the_label(line, expected):
+    assert parse_bill([line], [])["fields"]["bank_account"] == expected
+
+
+@pytest.mark.parametrize("lines,expected", [
+    (["Total 1,180.00", "Total includes VAT of 180.00"], {"total": 1180, "tax_amount": 180}),
+    (["Total 1,180.00", "Total VAT included 180.00"], {"total": 1180, "tax_amount": 180}),
+    (["VAT (18%) incl. 180.00"], {"tax_amount": 180}),
+    (["Includes GST of 180.00"], {"tax_amount": 180}),
+    (["Total (incl. VAT) 1,180.00"], {"total": 1180, "tax_amount": None}),
+    (["Tax (on amount before tax) 180.00"], {"tax_amount": 180, "subtotal": None}),
+    (["Total 1,180.00", "Amount Paid 1,180.00", "Balance Due 0.00"], {"total": 1180}),
+    (["Total 1,180.00", "Previous balance due 300.00"], {"total": 1180}),
+    (["Apex Ltd", "From: 2026-10-01 To: 2026-10-31"], {"vendor_name": "Apex Ltd"}),
+    (["Apex Ltd", "From: Colombo Warehouse"], {"vendor_name": "Apex Ltd"}),
+    (["Copy Centre Ltd", "12 Main St"], {"vendor_name": "Copy Centre Ltd"}),
+    (["Original Foods (Pvt) Ltd", "12 Main St"], {"vendor_name": "Original Foods (Pvt) Ltd"}),
+    (["Sold To Solutions Ltd", "12 Main St"], {"vendor_name": "Sold To Solutions Ltd"}),
+    (["Original for recipient", "Apex Ltd"], {"vendor_name": "Apex Ltd"}),
+    (["Invoice No/Date: 4567 / 2026-10-01"], {"invoice_number": None}),
+    (["Invoice#/Ref: 889"], {"invoice_number": None}),
+    (["Invoice No: 45/Date: 12/10/2026"], {"invoice_number": "45"}),
+    (["Invoice No: INV/A/12"], {"invoice_number": "INV/A/12"}),
+    (["TIN-2000 tray 5.00"], {"vendor_tax_id": None}),
+    (["Sealant TIN.500ML x 2"], {"vendor_tax_id": None}),
+    (["Tin-2024A Container"], {"vendor_tax_id": None}),
+    (["Elevat: 123456"], {"vendor_tax_id": None}),
+    (["VAT ID: LKR123456"], {"vendor_tax_id": "LKR123456"}),
+    (["VAT No: AED100123456700003"], {"vendor_tax_id": "AED100123456700003"}),
+    (["TIN: SGD12345"], {"vendor_tax_id": "SGD12345"}),
+    (["VAT: CAD1250"], {"vendor_tax_id": None}),
+])
+def test_parser_keeps_what_it_read_before(lines, expected):
+    fields = parse_bill(lines, [])["fields"]
+    assert {key: fields[key] for key in expected} == expected
+
+
+def test_percentages_stay_in_line_item_descriptions():
+    lines = parse_bill(["Isopropyl 70% solution 3 4.00 12.00"], [])["lines"]
+    assert [(ln["description"], ln["quantity"], ln["amount"]) for ln in lines] == [("Isopropyl 70% solution", 3, 12)]
+
+
+@pytest.mark.parametrize("lines,expected", [
+    (["Supplier: Acme Ltd Date: 2026-01-01"], {"vendor_name": "Acme Ltd"}),
+    (["Seller: Acme Ltd Buyer: Zed PLC"], {"vendor_name": "Acme Ltd"}),
+    (["Vendor: Acme Ltd    Invoice No: 7"], {"vendor_name": "Acme Ltd"}),
+    (["Total 118.00", "Total Inclusive VAT 18.00"], {"total": 118, "tax_amount": 18}),
+    (["Total 118.00", "Total incl. VAT 18.00"], {"total": 118, "tax_amount": 18}),
+    (["Total 100.00", "Total incl. VAT 118.00"], {"total": 118}),
+    (["Reference: PO00714"], {"invoice_number": None, "po_reference": "PO00714"}),
+])
+def test_neighbouring_text_does_not_change_a_field(lines, expected):
+    fields = parse_bill(lines, [])["fields"]
+    assert {key: fields[key] for key in expected} == expected
