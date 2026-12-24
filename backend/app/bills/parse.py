@@ -14,9 +14,15 @@ _NON_VENDOR_HINTS = re.compile(
     re.IGNORECASE,
 )
 
-# A whole-word label, then at least 5 characters with a digit that are not a rate or an amount.
+# A tax ID label (OCR often glues it to the value), then 5+ characters including a digit.
+# A bare "VAT" needs a colon, # or a country-coded value, so VAT rates and amounts are skipped.
 _TAX_ID = re.compile(
-    r"\b(?:tax\s*id|vat(?:\s*(?:reg(?:istration)?\.?(?:\s*(?:no\.?|number))?|no\.?|number|id))?|tin|gstin)\b"
+    r"\b(?:"
+    r"(?:tax\s*id(?:entification)?|gstin)(?:\s*(?:no\.?|number))?"
+    r"|tin(?:\s*(?:no\.?|number)|(?=[\s:#]))"
+    r"|s?vat(?:[\s-]*(?:reg(?:istration)?\.?(?:\s*(?:no\.?|number))?|no\.?|number|code"
+    r"|id(?:entification)?(?:\s*(?:no\.?|number))?)|(?=\s*[:#])|(?=\s+[a-z]{2}\d{7}))"
+    r")"
     r"[:.\s#-]*((?=[A-Za-z-]*\d)[A-Za-z0-9-]{5,})(?![A-Za-z0-9-]|%|[.,]\d)",
     re.IGNORECASE,
 )

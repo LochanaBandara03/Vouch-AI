@@ -199,6 +199,21 @@ def test_bill_lifecycle_transitions():
     ("VAT Registration Number: GB123456789", "GB123456789"),
     ("GSTIN 29ABCDE1234F1Z5", "29ABCDE1234F1Z5"),
     ("TIN: 123-456-789", "123-456-789"),
+    ("VATNoGB123456789", "GB123456789"),
+    ("VATIDDE298374651", "DE298374651"),
+    ("VAT DE298374651", "DE298374651"),
+    ("TaxIDUS-94-3312098", "US-94-3312098"),
+    ("GSTIN29ABCDE1234F1Z5", "29ABCDE1234F1Z5"),
+    ("TINNO:123456789", "123456789"),
+    ("Tax ID Number: 94-3312098", "94-3312098"),
+    ("VAT-ID: ATU12345678", "ATU12345678"),
+    ("SVAT No: 12345", "12345"),
+    ("Total incl. VAT 100000", None),
+    ("VAT 12500 USD", None),
+    ("VAT USD1250", None),
+    ("VAT 18PCT 90.00", None),
+    ("VAT INV-2024-001", None),
+    ("Tinted Glass Panel 40000", None),
 ])
 def test_vendor_tax_id_needs_a_real_label_and_value(line, expected):
     assert parse_bill([line], [])["fields"]["vendor_tax_id"] == expected
