@@ -99,3 +99,33 @@ def validate_bill(
         updated_meta[k] = m
 
     return checks, updated_meta
+
+
+# Below this, a value was guessed (line sum, "$", "Reference:", language model, poor scan).
+CLEAN_CONFIDENCE = 0.8
+# The vendor is usually the top-of-page guess (weight 0.7), so it gets its own, lower bar.
+CLEAN_VENDOR_CONFIDENCE = 0.6
+
+
+def is_clean(fields: dict[str, Any], field_meta: dict[str, dict[str, Any]], checks: list[dict[str, Any]]) -> bool:
+    """True when a bill may be confirmed in bulk, without anyone opening it.
+
+    Subtotal and tax are required so that the total has been checked by addition.
+    Duplicates are checked separately, against the other bills, at the time of confirming.
+    """
+    required = ("vendor_name", "invoice_number", "invoice_date", "currency", "subtotal", "tax_amount", "total")
+    if checks or any(fields.get(f) in (None, "") for f in required):
+        return False
+
+    def meta(name: str) -> dict[str, Any]:
+        return field_meta.get(name) or {}
+
+    if meta("vendor_name").get("source") == "llm_grounded":
+        return False
+    if float(meta("vendor_name").get("confidence") or 0) < CLEAN_VENDOR_CONFIDENCE:
+        return False
+    return all(
+        float(meta(f).get("confidence") or 0) >= CLEAN_CONFIDENCE
+        for f in (*required[1:], "po_reference")
+        if fields.get(f) is not None
+    )

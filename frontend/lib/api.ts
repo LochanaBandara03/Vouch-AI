@@ -89,7 +89,7 @@ export type BillSummary = {
   vendor_name: string | null; invoice_number: string | null; invoice_date: string | null;
   currency: string | null; subtotal: number | null; tax_amount: number | null; total: number | null;
   po_reference: string | null; min_confidence: number | null;
-  blocking_checks: number; warning_checks: number;
+  blocking_checks: number; warning_checks: number; clean: boolean;
   matched_dataset_id: string | null; promoted_invoice_id: string | null;
 };
 export type BillLine = {
@@ -209,6 +209,8 @@ export const api = {
     request<{ bill: BillDetail["bill"] }>(`/bills/${documentId}`, json("PATCH", lines ? { fields, lines } : { fields })),
   confirmBill: (documentId: string, override_note?: string) =>
     request<{ document_id: string; status: string }>(`/bills/${documentId}/confirm`, json("POST", { override_note: override_note || null })),
+  confirmCleanBills: (document_ids: string[]) =>
+    request<{ confirmed: string[] }>("/bills/confirm-clean", json("POST", { document_ids })),
   rejectBill: (documentId: string) =>
     request<{ document_id: string; status: string }>(`/bills/${documentId}/reject`, { method: "POST" }),
   reextractBill: (documentId: string) =>

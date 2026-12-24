@@ -5,6 +5,8 @@ import json
 import re
 import time
 import uuid
+from datetime import date
+from decimal import Decimal
 from typing import Any
 
 from psycopg.types.json import Jsonb
@@ -15,7 +17,7 @@ from app.bills.llm_extract import fill_missing_with_llm
 from app.bills.ocr import MIME_EXT, extract_tokens, group_lines
 from app.bills.parse import parse_bill
 from app.bills.storage import FileStore
-from app.bills.validate import validate_bill
+from app.bills.validate import is_clean, validate_bill
 
 EXTRACTOR_VERSION = "rapidocr-v1"
 HEADER_FIELDS = (
@@ -37,6 +39,56 @@ HEADER_FIELDS = (
 
 def _norm_name(name: str | None) -> str:
     return re.sub(r"[^a-z0-9]", "", (name or "").lower())
+
+
+NUMERIC_FIELDS = ("subtotal", "tax_amount", "total")
+
+
+def plain_value(field: str, value: Any) -> Any:
+    """One comparable, JSON-safe form for a field, whether it came from the database or a form."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if field in NUMERIC_FIELDS:
+        return float(value)
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return float(value)
+    return str(value).strip()
+
+
+def duplicate_keys(conn: Any, org_id: str) -> set[tuple[str, float]]:
+    """(invoice number, total) pairs carried by more than one bill that has not been rejected."""
+    rows = conn.execute(
+        """select lower(b.invoice_number) as number, b.total
+           from bills b join bill_documents d on d.id = b.document_id and d.org_id = b.org_id
+           where b.org_id = %s and d.status <> 'rejected'
+             and b.invoice_number is not null and b.total is not null
+           group by lower(b.invoice_number), b.total
+           having count(*) > 1""",
+        (org_id,),
+    ).fetchall()
+    return {(r["number"], float(r["total"])) for r in rows}
+
+
+def is_duplicate(row: dict[str, Any], keys: set[tuple[str, float]]) -> bool:
+    if not row.get("invoice_number") or row.get("total") is None:
+        return False
+    return (str(row["invoice_number"]).lower(), float(row["total"])) in keys
+
+
+def _has_twin(conn: Any, org_id: str, document_id: Any, number: Any, total: Any) -> bool:
+    """Whether another bill in the organisation has this invoice number and total."""
+    if not number or total is None:
+        return False
+    return conn.execute(
+        """select 1 from bills b
+           where b.org_id = %s and b.document_id <> %s
+             and lower(coalesce(b.invoice_number, '')) = lower(%s)
+             and b.total = %s
+           limit 1""",
+        (org_id, document_id, str(number), total),
+    ).fetchone() is not None
 
 
 def extract_document(
@@ -76,19 +128,8 @@ def extract_document(
         if llm is not None:
             fields, field_meta, llm_info = fill_missing_with_llm(llm, lines, fields, field_meta)
 
-        # Check for duplicate bill in org by invoice_number + total
-        dup = False
-        if fields.get("invoice_number") and fields.get("total") is not None:
-            with pool.connection() as conn:
-                existing = conn.execute(
-                    """select b.id from bills b
-                       where b.org_id = %s and b.document_id <> %s
-                         and lower(coalesce(b.invoice_number, '')) = lower(%s)
-                         and b.total = %s
-                       limit 1""",
-                    (org_id, document_id, str(fields["invoice_number"]), fields["total"]),
-                ).fetchone()
-                dup = existing is not None
+        with pool.connection() as conn:
+            dup = _has_twin(conn, org_id, document_id, fields.get("invoice_number"), fields.get("total"))
 
         checks, field_meta = validate_bill(
             fields,
@@ -134,8 +175,20 @@ def extract_document(
                     else:
                         merged_fields[f] = fields.get(f)
                         merged_meta[f] = field_meta.get(f, {})
-                checks, merged_meta = validate_bill(merged_fields, parsed_lines, merged_meta)
                 bill_id = existing_bill["id"]
+                stored_lines = conn.execute(
+                    "select amount from bill_lines where bill_id = %s and org_id = %s", (bill_id, org_id)
+                ).fetchall()
+                date_is_parsed = (old_meta.get("invoice_date") or {}).get("source") != "human"
+                checks, merged_meta = validate_bill(
+                    merged_fields,
+                    stored_lines,
+                    merged_meta,
+                    date_ambiguous=date_is_parsed and bool(parsed.get("date_ambiguous")),
+                    duplicate_match=_has_twin(
+                        conn, org_id, document_id, merged_fields["invoice_number"], merged_fields["total"]
+                    ),
+                )
                 conn.execute(
                     """update bills set
                        vendor_name=%s, vendor_tax_id=%s, invoice_number=%s, invoice_date=%s, due_date=%s,
@@ -206,6 +259,12 @@ def update_bill_fields(
 ) -> dict[str, Any] | None:
     """Apply human corrections to a bill, log bill_edits, and re-run validation."""
     with pool.connection() as conn, conn.transaction():
+        # Same lock as bulk confirm, so an edit and a confirm cannot interleave.
+        conn.execute(
+            """select d.id from bill_documents d join bills b on b.document_id = d.id
+               where b.id = %s and d.org_id = %s for update of d, b""",
+            (bill_id, org_id),
+        )
         bill = conn.execute(
             "select * from bills where id = %s and org_id = %s",
             (bill_id, org_id),
@@ -219,13 +278,16 @@ def update_bill_fields(
         for f, new_val in updates.items():
             if f not in HEADER_FIELDS:
                 continue
-            old_val = fields.get(f)
-            if str(old_val) != str(new_val):
-                conn.execute(
-                    """insert into bill_edits (bill_id, org_id, field, old_value, new_value, edited_by)
-                       values (%s, %s, %s, %s, %s, %s)""",
-                    (bill_id, org_id, f, Jsonb(old_val), Jsonb(new_val), user_id),
-                )
+            old_val = plain_value(f, fields.get(f))
+            new_val = plain_value(f, new_val)
+            # The review page sends every field; only a changed one becomes a human value.
+            if old_val == new_val:
+                continue
+            conn.execute(
+                """insert into bill_edits (bill_id, org_id, field, old_value, new_value, edited_by)
+                   values (%s, %s, %s, %s, %s, %s)""",
+                (bill_id, org_id, f, Jsonb(old_val), Jsonb(new_val), user_id),
+            )
             fields[f] = new_val
             meta[f] = {"value": new_val, "confidence": 1.0, "source": "human", "page": None, "bbox": None}
 
@@ -254,7 +316,17 @@ def update_bill_fields(
                 (bill_id, org_id),
             ).fetchall()
 
-        checks, meta = validate_bill(fields, current_lines, meta)
+        # The date stays ambiguous until someone changes it.
+        date_ambiguous = (meta.get("invoice_date") or {}).get("source") != "human" and any(
+            c.get("code") == "ambiguous_date" for c in (bill.get("checks") or [])
+        )
+        checks, meta = validate_bill(
+            fields,
+            current_lines,
+            meta,
+            date_ambiguous=date_ambiguous,
+            duplicate_match=_has_twin(conn, org_id, bill["document_id"], fields["invoice_number"], fields["total"]),
+        )
         conn.execute(
             """update bills set
                vendor_name=%s, vendor_tax_id=%s, invoice_number=%s, invoice_date=%s, due_date=%s,
@@ -271,6 +343,39 @@ def update_bill_fields(
             ),
         )
         return conn.execute("select * from bills where id = %s and org_id = %s", (bill_id, org_id)).fetchone()
+
+
+def mark_confirmed(conn: Any, org_id: str, user_id: str, document_id: Any) -> None:
+    conn.execute(
+        "update bill_documents set status = 'confirmed', updated_at = now() where id = %s and org_id = %s",
+        (document_id, org_id),
+    )
+    conn.execute(
+        "update bills set confirmed_by = %s, confirmed_at = now(), updated_at = now() "
+        "where document_id = %s and org_id = %s",
+        (user_id, document_id, org_id),
+    )
+
+
+def confirm_clean_bills(pool: ConnectionPool, org_id: str, user_id: str, document_ids: list[str]) -> list[str]:
+    """Confirm those of the listed documents that are still clean. Returns the confirmed document ids."""
+    with pool.connection() as conn, conn.transaction():
+        rows = conn.execute(
+            """select b.*, d.id as document_id
+               from bill_documents d
+               join bills b on b.document_id = d.id and b.org_id = d.org_id
+               where d.org_id = %s and d.status = 'needs_review' and d.id = any(%s::uuid[])
+               for update of d, b""",
+            (org_id, document_ids),
+        ).fetchall()
+        keys = duplicate_keys(conn, org_id)
+        confirmed = [
+            r["document_id"] for r in rows
+            if not is_duplicate(r, keys) and is_clean(r, r.get("field_meta") or {}, r.get("checks") or [])
+        ]
+        for document_id in confirmed:
+            mark_confirmed(conn, org_id, user_id, document_id)
+    return [str(document_id) for document_id in confirmed]
 
 
 def promote_bills_to_dataset(

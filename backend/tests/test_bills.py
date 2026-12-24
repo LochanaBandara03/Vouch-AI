@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import io
+import json
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -11,9 +14,10 @@ from reportlab.pdfgen import canvas
 from app.bills.lifecycle import IllegalBillTransition, check_transition
 from app.bills.llm_extract import fill_missing_with_llm
 from app.bills.ocr import extract_tokens, group_lines, sniff_mime
+from app.bills.service import plain_value
 from app.bills.parse import parse_amount, parse_bill, parse_date_str
 from app.bills.storage import LocalFileStore
-from app.bills.validate import validate_bill
+from app.bills.validate import is_clean, validate_bill
 
 
 def _make_pdf_bytes(lines: list[str]) -> bytes:
@@ -322,3 +326,86 @@ def test_percentages_stay_in_line_item_descriptions():
 def test_neighbouring_text_does_not_change_a_field(lines, expected):
     fields = parse_bill(lines, [])["fields"]
     assert {key: fields[key] for key in expected} == expected
+
+
+def _read_sample(name):
+    tokens, _, _ = extract_tokens((SAMPLES / f"invoice_{name}.pdf").read_bytes(), "application/pdf")
+    parsed = parse_bill(group_lines(tokens), tokens)
+    checks, meta = validate_bill(parsed["fields"], parsed["lines"], parsed["field_meta"],
+                                 date_ambiguous=parsed["date_ambiguous"])
+    return parsed["fields"], meta, checks
+
+
+@pytest.mark.parametrize("name,clean", [
+    ("01_text_layer_clean", True),
+    ("03_european_eur", True),
+    ("06_vendor_not_at_top", True),
+    ("05_math_mismatch", False),     # blocking check
+    ("07_other_labels", False),      # invoice number only from "Reference:"
+    ("10_compact_header", False),    # ambiguous date warning
+])
+def test_only_clean_samples_can_be_bulk_confirmed(name, clean):
+    assert is_clean(*_read_sample(name)) is clean
+
+
+@pytest.mark.parametrize("change", [
+    {"total": {"confidence": 0.6, "source": "llm_grounded"}},
+    {"subtotal": {"confidence": 0.7}},
+    {"tax_amount": {"value": None, "confidence": 0.0}},
+    {"vendor_name": {"confidence": 0.3}},
+    {"vendor_name": {"source": "llm_grounded"}},
+    {"invoice_number": {"value": None, "confidence": 0.0}},
+])
+def test_a_doubtful_field_needs_a_person(change):
+    fields, meta, checks = _read_sample("01_text_layer_clean")
+    for name, patch in change.items():
+        meta[name] = {**meta[name], **patch}
+        fields[name] = patch.get("value", fields[name])
+    assert is_clean(fields, meta, checks) is False
+
+
+def test_a_missing_vendor_needs_a_person():
+    fields, meta, checks = _read_sample("01_text_layer_clean")
+    assert is_clean({**fields, "vendor_name": None}, meta, checks) is False
+
+
+def _ocr_token(text, score):
+    return {"page": 1, "text": text, "score": score, "bbox": None, "source": "ocr"}
+
+
+@pytest.mark.parametrize("written,key", [
+    ("Total: 7,250.00", "total"),
+    ("Date: 25 Mar 2026", "invoice_date"),
+])
+def test_a_badly_scanned_value_keeps_its_low_score(written, key):
+    tokens = [_ocr_token("Acme Ltd", 0.99), _ocr_token(written, 0.3)]
+    meta = parse_bill([t["text"] for t in tokens], tokens)["field_meta"]
+    assert meta[key]["confidence"] < 0.4
+
+
+@pytest.mark.parametrize("field,stored,sent", [
+    ("total", Decimal("1650.00"), 1650.0),
+    ("total", Decimal("1650.00"), "1650"),
+    ("invoice_date", date(2026, 10, 12), "2026-10-12"),
+    ("due_date", None, ""),
+])
+def test_an_unchanged_value_compares_equal_and_is_json_safe(field, stored, sent):
+    assert plain_value(field, stored) == plain_value(field, sent)
+    json.dumps(plain_value(field, stored))
+
+
+@pytest.mark.parametrize("subtotal,tax,total,values,clean", [
+    ("1 200.00", "180.00", "1 380.00", (1200, 180, 1380), False),   # a space could also separate columns
+    ("1 200,00", "180,00", "1 380,00", (1200, 180, 1380), False),
+    ("2'450.00", "198.45", "2'648.45", (2450, 198.45, 2648.45), True),
+    ("12 000 000.00", "1.00", "12 000 001.00", (12000000, 1, 12000001), False),
+])
+def test_space_and_apostrophe_thousands_keep_their_leading_digits(subtotal, tax, total, values, clean):
+    lines = ["Acme Ltd", "Invoice No: A-1", "Date: 2026-11-01", "Currency: CHF",
+             f"Subtotal: {subtotal}", f"Tax: {tax}", f"Total: {total}"]
+    tokens = [{"page": 1, "text": line, "score": 1.0, "bbox": None, "source": "text_layer"} for line in lines]
+    parsed = parse_bill(lines, tokens)
+    fields = parsed["fields"]
+    assert (fields["subtotal"], fields["tax_amount"], fields["total"]) == values
+    checks, meta = validate_bill(fields, parsed["lines"], parsed["field_meta"])
+    assert is_clean(fields, meta, checks) is clean
