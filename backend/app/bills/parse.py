@@ -14,6 +14,19 @@ _NON_VENDOR_HINTS = re.compile(
     re.IGNORECASE,
 )
 
+# A tax ID label (OCR often glues it to the value), then 5+ characters including a digit.
+# A bare "VAT" needs a colon, # or a country-coded value, so VAT rates and amounts are skipped.
+_TAX_ID = re.compile(
+    r"\b(?:"
+    r"(?:tax\s*id(?:entification)?|gstin)(?:\s*(?:no\.?|number))?"
+    r"|tin(?:\s*(?:no\.?|number)|(?=[\s:#]))"
+    r"|s?vat(?:[\s-]*(?:reg(?:istration)?\.?(?:\s*(?:no\.?|number))?|no\.?|number|code"
+    r"|id(?:entification)?(?:\s*(?:no\.?|number))?)|(?=\s*[:#])|(?=\s+[a-z]{2}\d{7}))"
+    r")"
+    r"[:.\s#-]*((?=[A-Za-z-]*\d)[A-Za-z0-9-]{5,})(?![A-Za-z0-9-]|%|[.,]\d)",
+    re.IGNORECASE,
+)
+
 
 def parse_amount(raw: str | None) -> float | None:
     """Parse monetary strings in either 1,234.56 or 1.234,56 format."""
@@ -196,7 +209,7 @@ def parse_bill(lines: list[str], tokens: list[dict[str, Any]]) -> dict[str, Any]
 
         # Tax ID / VAT No
         if not fields["vendor_tax_id"]:
-            m_taxid = re.search(r"(?:tax\s*id|vat\s*(?:no|id|reg)?|tin|gstin)[:.\s#-]*([A-Za-z0-9-]+)", line, re.I)
+            m_taxid = _TAX_ID.search(line)
             if m_taxid:
                 fields["vendor_tax_id"] = m_taxid.group(1).strip()
                 weights["vendor_tax_id"] = 0.95
