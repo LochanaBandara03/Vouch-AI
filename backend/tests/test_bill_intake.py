@@ -1,11 +1,16 @@
 """Tests for adding confirmed invoices to an audit upload."""
 from __future__ import annotations
 
+import asyncio
+import io
+from contextlib import nullcontext
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, UploadFile
 
+from app.api.routes import datasets
 from app.api.routes.datasets import _overrides, _parse
 from app.bills.intake import add_confirmed_invoices
 from app.services.tables import TABLES
@@ -119,3 +124,17 @@ def test_bad_vendor_overrides_are_a_422(raw):
     with pytest.raises(HTTPException) as err:
         _overrides(raw)
     assert err.value.status_code == 422
+
+
+def test_the_preview_lists_the_vendors_to_pick_from(monkeypatch):
+    monkeypatch.setattr(datasets, "confirmed_bills", lambda *_: [bill()])
+
+    class Pool:
+        def connection(self):
+            return nullcontext()
+
+    upload = UploadFile(io.BytesIO(b"vendor_id,name,country,bank_account,created_at\nV001,Acme Supplies Ltd,,,\n"))
+    out = asyncio.run(datasets.preview_invoices(
+        vendors=upload, invoices=None, bill_ids=[bill()["id"]], vendor_overrides="{}",
+        user=SimpleNamespace(org_id="o1"), pool=Pool()))
+    assert out["vendors"] == [{"vendor_id": "V001", "name": "Acme Supplies Ltd"}]

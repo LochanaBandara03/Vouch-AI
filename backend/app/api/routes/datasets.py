@@ -88,7 +88,9 @@ async def preview_invoices(
     with pool.connection() as conn:
         bills, _, preview, warnings = _bill_rows(conn, user.org_id, bill_ids, parsed, vendor_overrides)
     return {"invoices": preview, "warnings": warnings, "currency": bills[0].get("currency"),
-            "csv_count": len(parsed.get("invoices", []))}
+            "csv_count": len(parsed.get("invoices", [])),
+            "vendors": [{"vendor_id": v["vendor_id"], "name": v["name"]}
+                        for v in (dict(zip(TABLES["vendors"], row)) for row in parsed["vendors"]) if v["vendor_id"]]}
 
 
 @router.post("/datasets", status_code=201)
