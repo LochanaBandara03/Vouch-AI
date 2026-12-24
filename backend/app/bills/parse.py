@@ -15,18 +15,20 @@ _NON_VENDOR_HINTS = re.compile(
     re.IGNORECASE,
 )
 
-# A tax ID label (OCR often glues it to the value), then 5+ characters including a digit.
+# A tax ID label (OCR often glues it to the words around it), then 5+ characters including a digit.
 # A bare "VAT" needs a colon, # or a country-coded value, so VAT rates and amounts are skipped.
 _TAX_ID = re.compile(
-    r"\b(?:"
+    r"(?:"
     r"(?:tax\s*id(?:entification)?|gstin)(?:\s*(?:no\.?|number))?"
-    r"|tin(?:\s*(?:no\.?|number)|(?=[\s:#]))"
-    r"|s?vat(?:[\s-]*(?:reg(?:istration)?\.?(?:\s*(?:no\.?|number))?|no\.?|number|code"
-    r"|id(?:entification)?(?:\s*(?:no\.?|number))?)|(?=\s*[:#])|(?=\s+[a-z]{2}\d{7}))"
+    r"|(?:\b|_|(?<=[a-z])(?=(?-i:TIN)\s*[:#]))tin(?:\s*(?:no\.?|number)|(?=[\s:#.\d-]))"
+    r"|(?:s?vat)(?:[\s-]*(?:reg(?:istration)?\.?(?:\s*(?:no\.?|number))?|no\.?|number|code"
+    r"|id(?:entification)?(?:\s*(?:no\.?|number))?)|(?=\s*[:#])|(?=\s+[a-z]{2}[a-z0-9]{0,2}\d{7}))"
     r")"
-    r"[:.\s#-]*((?=[A-Za-z-]*\d)[A-Za-z0-9-]{5,})(?![A-Za-z0-9-]|%|[.,]\d)",
+    r"[:.\s#-]*(?!(?:USD|EUR|GBP|LKR|INR|SGD|AED)\d)"
+    r"((?=[A-Za-z-]*\d)[A-Za-z0-9-]{5,})(?![A-Za-z0-9-]|%|[.,]\d)",
     re.IGNORECASE,
 )
+
 
 # A line that names the seller outright wins over the top-of-page guess.
 _VENDOR_LABEL = re.compile(r"^\s*(?:supplier|vendor|seller|from)(?:\s*name)?\s*:\s*(.*[A-Za-z]{2}.*)$", re.IGNORECASE)
