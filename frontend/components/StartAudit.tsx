@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import ConfirmedInvoices, { addTo, useConfirmedInvoices } from "@/components/ConfirmedInvoices";
+import ConfirmedInvoices, { appendInvoices, useConfirmedInvoices } from "@/components/ConfirmedInvoices";
 import { api, Dataset } from "@/lib/api";
 
 const REQUIRED = ["employees", "vendors", "purchase_orders", "invoices", "payments", "journal_entries"];
@@ -55,7 +55,7 @@ export default function StartAudit({ datasets, onImported }: { datasets: Dataset
       const form = new FormData();
       form.append("name", name.trim());
       for (const [table, file] of Object.entries(files)) form.append(table, file);
-      if (confirmed.selected.length) addTo(form, confirmed.selected, confirmed.picks);
+      if (confirmed.selected.length) appendInvoices(form, confirmed.selected, confirmed.picks);
       const created = await api.uploadDataset(form);
       await onImported();
       setDatasetId(created.id);
@@ -103,7 +103,7 @@ export default function StartAudit({ datasets, onImported }: { datasets: Dataset
             placeholder="Dataset name" className={`${field} min-w-0 flex-1 sm:min-w-64`} />
           <label className="cursor-pointer rounded-full border border-ink/25 bg-mist px-4 py-2 text-sm hover:bg-sage-soft focus-within:ring-2 focus-within:ring-ink">
             Choose files
-            <input type="file" multiple accept=".csv" aria-label="Choose CSV files" onChange={(e) => pick(e.currentTarget)}
+            <input type="file" multiple accept=".csv" aria-label="Choose CSV files" disabled={busy} onChange={(e) => pick(e.currentTarget)}
               className="sr-only" />
           </label>
           {Object.keys(files).length > 0 && (
@@ -120,7 +120,7 @@ export default function StartAudit({ datasets, onImported }: { datasets: Dataset
           ))}
         </ul>
         {ignored.length > 0 && <p className="text-xs text-muted">Ignored: {ignored.join(", ")}</p>}
-        <ConfirmedInvoices state={confirmed} />
+        <ConfirmedInvoices state={confirmed} disabled={busy} />
         <button disabled={busy || missing.length > 0 || !confirmed.ready || !name.trim()} className={button}>
           {busy ? "Working…" : missing.length ? `Missing ${missing.length} file${missing.length > 1 ? "s" : ""}` : "Import dataset"}
         </button>
