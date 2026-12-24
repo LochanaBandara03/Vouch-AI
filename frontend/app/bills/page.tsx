@@ -260,9 +260,9 @@ function BillsWorkspace() {
             </button>
           </div>
           <p className="text-xs text-muted">
-            invoices.csv goes into the audit upload form with your other files and must be in one currency. A vendor
-            that is not found in the chosen dataset gets a temporary ID starting NEW-, which the audit reports as an
-            unknown vendor.
+            invoices.csv goes into the audit upload form with your other files and must be in one currency. Amounts are
+            before tax; if no subtotal or tax was found, the total is used. A vendor not found in the chosen dataset gets
+            a temporary ID starting NEW-. The audit does not flag an invoice for that alone.
           </p>
 
           <div className="flex flex-wrap items-center gap-4 border-t border-ink/10 pt-4 text-sm">

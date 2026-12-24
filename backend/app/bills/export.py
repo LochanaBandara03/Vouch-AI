@@ -32,7 +32,7 @@ def norm_name(name: str | None) -> str:
 
 
 def _norm_account(account: Any) -> str:
-    return re.sub(r"\s+", "", str(account or "")).upper()
+    return re.sub(r"[\W_]", "", str(account or "")).upper()
 
 
 def match_vendor(bill: dict[str, Any], vendors: list[dict[str, Any]]) -> str | None:
@@ -122,4 +122,4 @@ def full_csv(
         header["vendor_id"] = match_vendor(bill, vendors) or temporary_vendor_id(bill)
         for line in lines_by_bill.get(str(bill["id"])) or [{}]:
             rows.append(header | {column: line.get(source) for column, source in LINE_COLUMNS.items()})
-    return "﻿" + _write(FULL_COLUMNS, rows)
+    return "\ufeff" + _write(FULL_COLUMNS, rows)

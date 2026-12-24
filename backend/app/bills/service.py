@@ -6,7 +6,7 @@ import time
 import uuid
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
@@ -410,7 +410,7 @@ def export_bills_csv(
     pool: ConnectionPool,
     org_id: str,
     bill_ids: list[str],
-    kind: str,
+    kind: Literal["audit", "full"],
     *,
     dataset_id: str | None = None,
 ) -> str:
@@ -478,9 +478,11 @@ def promote_bills_to_dataset(
             row_counts = {}
 
         # Bills promoted here earlier count too: the dataset's amounts must stay in one currency.
+        # Found through the invoice rows, because promoting a bill elsewhere moves its matched_dataset_id.
         earlier = conn.execute(
-            """select distinct currency from bills
-               where org_id = %s and matched_dataset_id = %s and not (id = any(%s::uuid[]))""",
+            """select distinct b.currency from invoices i
+               join bills b on b.org_id = i.org_id and i.invoice_id = 'INV-' || upper(left(b.id::text, 8))
+               where i.org_id = %s and i.dataset_id = %s and not (b.id = any(%s::uuid[]))""",
             (org_id, target_dataset_id, bill_ids),
         ).fetchall()
         require_one_currency([r.get("currency") for r in [*rows, *earlier]])

@@ -47,7 +47,7 @@ def bill(**over):
 
 
 def read(text):
-    return list(csv.DictReader(io.StringIO(text.lstrip("﻿"))))
+    return list(csv.DictReader(io.StringIO(text.lstrip("\ufeff"))))
 
 
 def test_audit_csv_has_the_upload_columns_and_loads_in_the_upload_parser():
@@ -135,3 +135,8 @@ def test_text_from_a_document_cannot_become_a_spreadsheet_formula():
     assert row["invoice_number"] == "'@SUM(A1)"
     assert row["subtotal"] == "-5.00"
     assert read(audit_csv([hostile], []))[0]["invoice_number"] == "'@SUM(A1)"
+
+
+def test_bank_accounts_match_across_separators():
+    assert match_vendor(bill(vendor_name="Other", bank_account="111-222-333"), VENDORS) == "V002"
+    assert match_vendor(bill(vendor_name="Other", bank_iban="de89.3704.0044.0532.0130.00"), VENDORS) == "V001"
