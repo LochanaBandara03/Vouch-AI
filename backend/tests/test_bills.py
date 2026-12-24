@@ -308,3 +308,17 @@ def test_parser_keeps_what_it_read_before(lines, expected):
 def test_percentages_stay_in_line_item_descriptions():
     lines = parse_bill(["Isopropyl 70% solution 3 4.00 12.00"], [])["lines"]
     assert [(ln["description"], ln["quantity"], ln["amount"]) for ln in lines] == [("Isopropyl 70% solution", 3, 12)]
+
+
+@pytest.mark.parametrize("lines,expected", [
+    (["Supplier: Acme Ltd Date: 2026-01-01"], {"vendor_name": "Acme Ltd"}),
+    (["Seller: Acme Ltd Buyer: Zed PLC"], {"vendor_name": "Acme Ltd"}),
+    (["Vendor: Acme Ltd    Invoice No: 7"], {"vendor_name": "Acme Ltd"}),
+    (["Total 118.00", "Total Inclusive VAT 18.00"], {"total": 118, "tax_amount": 18}),
+    (["Total 118.00", "Total incl. VAT 18.00"], {"total": 118, "tax_amount": 18}),
+    (["Total 100.00", "Total incl. VAT 118.00"], {"total": 118}),
+    (["Reference: PO00714"], {"invoice_number": None, "po_reference": "PO00714"}),
+])
+def test_neighbouring_text_does_not_change_a_field(lines, expected):
+    fields = parse_bill(lines, [])["fields"]
+    assert {key: fields[key] for key in expected} == expected

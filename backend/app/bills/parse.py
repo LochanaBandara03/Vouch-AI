@@ -37,6 +37,13 @@ _VENDOR_LABEL = re.compile(r"^\s*(?:supplier|vendor|seller)(?:\s*name)?\s*:\s*(.
 
 _NUMBER = r"[A-Za-z0-9-]+(?:/(?!(?:date|ref|dt)\b)[A-Za-z0-9-]+)*"
 
+# Where a second column starts on the same text line as the seller's name.
+_NEXT_LABEL = re.compile(
+    r"\s+(?=(?:invoice(?:\s*(?:no|number|date))?\.?|date|due\s*date|buyer|bill\s*to|tin|vat(?:\s*(?:no|reg))?\.?"
+    r"|tax\s*id|po(?:\s*(?:ref|number|no))?\.?|tel|phone|email)\s*[:#])",
+    re.IGNORECASE,
+)
+
 
 def parse_amount(raw: str | None) -> float | None:
     """Parse monetary strings in either 1,234.56 or 1.234,56 format."""
@@ -159,7 +166,7 @@ def parse_bill(lines: list[str], tokens: list[dict[str, Any]]) -> dict[str, Any]
     # 1. Vendor name: a labelled line, else the first non-label, non-empty line at the top
     for line in lines:
         if m_vendor := _VENDOR_LABEL.match(line):
-            fields["vendor_name"] = m_vendor.group(1).strip()
+            fields["vendor_name"] = _NEXT_LABEL.split(m_vendor.group(1))[0].strip()
             weights["vendor_name"] = 0.95
             break
     if not fields["vendor_name"]:
@@ -236,7 +243,11 @@ def parse_bill(lines: list[str], tokens: list[dict[str, Any]]) -> dict[str, Any]
         if amts:
             # "Total (incl. VAT)" is the total; "Total includes VAT of" states the tax.
             total_with_tax = re.match(r"(grand)?total(amount)?(due|payable)?[(\[]?incl(?!ude)", compact)
-            if any(k in compact for k in ("subtotal", "netamount", "totalbeforetax", "totalexcl")):
+            # A smaller "total incl. tax" after the total is the tax it includes.
+            if total_with_tax and fields["total"] is not None and amts[-1] < fields["total"]:
+                fields["tax_amount"] = amts[-1]
+                weights["tax_amount"] = 0.95
+            elif any(k in compact for k in ("subtotal", "netamount", "totalbeforetax", "totalexcl")):
                 fields["subtotal"] = amts[-1]
                 weights["subtotal"] = 0.95
             elif any(k in compact for k in ("vat", "gst", "tax")) and "taxid" not in compact and not total_with_tax:
@@ -275,7 +286,7 @@ def parse_bill(lines: list[str], tokens: list[dict[str, Any]]) -> dict[str, Any]
     # A bare "Reference:" is the invoice number only when nothing is labelled as one
     if not fields["invoice_number"]:
         for line in lines:
-            if m_ref := re.match(r"\s*reference(?:\s*(?:no\.?|number))?\s*[:#]\s*([A-Za-z0-9/-]*\d[A-Za-z0-9/-]*)",
+            if m_ref := re.match(r"\s*reference(?:\s*(?:no\.?|number))?\s*[:#]\s*(?!PO[-_]?\d)([A-Za-z0-9/-]*\d[A-Za-z0-9/-]*)",
                                  line, re.I):
                 fields["invoice_number"] = m_ref.group(1)
                 weights["invoice_number"] = 0.75
