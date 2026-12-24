@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+from pathlib import Path
 
 import pytest
 from PIL import Image, ImageDraw
@@ -217,3 +218,42 @@ def test_bill_lifecycle_transitions():
 ])
 def test_vendor_tax_id_needs_a_real_label_and_value(line, expected):
     assert parse_bill([line], [])["fields"]["vendor_tax_id"] == expected
+
+
+SAMPLES = Path(__file__).resolve().parents[2] / "data_gen" / "ocr"
+
+# (file, vendor, invoice number, date, currency, subtotal, tax, total, PO, number of line items)
+EXPECTED = [
+    ("01_text_layer_clean", "Apex Cloud Services Ltd", "INV-2026-0101", "2026-10-12", "USD", 1500, 150, 1650, "PO00101", 2),
+    ("02_scanned_image", "Nordic Freight & Logistics", "INV-2026-0204", "2026-10-18", "USD", 900, 90, 990, "PO00204", 1),
+    ("03_european_eur", "Bavaria Precision GmbH", "RE-2026-0309", "2026-10-22", "EUR", 1250, 250, 1500, "PO00309", 1),
+    ("04_scanned_skewed", "Meridian Office Equipment", "INV-2026-0415", "2026-10-28", "GBP", 800, 160, 960, "PO00415", 1),
+    ("05_math_mismatch", "Summit Security Consulting", "INV-2026-0520", "2026-11-02", "USD", 500, 50, 600, "PO00520", 1),
+    ("06_vendor_not_at_top", "Lanka Office Supplies (Pvt) Ltd", "LOS/2026/0611", "2026-11-05", "USD", 630, 113.4, 743.4, "PO00611", 2),
+    ("07_other_labels", "Harbourline Marine Services", "HMS-7734", "2026-11-14", "SGD", 3600, 324, 3924, "PO00714", 2),
+    ("08_extra_columns", "Castlegate Electrical Ltd", "CE-90881", "2026-11-09", "GBP", 435, 87, 522, "PO00808", 2),
+    ("09_two_pages", "Orion Data Centres Inc", "ODC-2026-0917", "2026-11-12", "USD", 4300, 430, 4730, "PO00917", 3),
+    ("10_compact_header", "Greenfield Catering Co", "GC-5521", "2026-11-03", "USD", 1080, 86.4, 1166.4, "PO01021", 2),
+]
+
+
+@pytest.mark.parametrize("name,vendor,number,day,currency,subtotal,tax,total,po,n_lines", EXPECTED,
+                         ids=[row[0] for row in EXPECTED])
+def test_sample_invoice_is_read_correctly(name, vendor, number, day, currency, subtotal, tax, total, po, n_lines):
+    tokens, _, _ = extract_tokens((SAMPLES / f"invoice_{name}.pdf").read_bytes(), "application/pdf")
+    parsed = parse_bill(group_lines(tokens), tokens)
+    fields = parsed["fields"]
+    got = [fields[k] for k in ("vendor_name", "invoice_number", "invoice_date", "currency",
+                               "subtotal", "tax_amount", "total", "po_reference")]
+    assert got == [vendor, number, day, currency, subtotal, tax, total, po]
+    assert len(parsed["lines"]) == n_lines
+
+
+@pytest.mark.parametrize("line,expected", [
+    ("Account Number: 0098213455", "0098213455"),
+    ("Bank Account Number: 0098213455", "0098213455"),
+    ("Bank Account: ACCT-88412099", "ACCT-88412099"),
+    ("Account Holder: Harbourline", None),
+])
+def test_bank_account_is_the_number_not_the_label(line, expected):
+    assert parse_bill([line], [])["fields"]["bank_account"] == expected
