@@ -13,19 +13,7 @@ OUT_DIR = Path(__file__).resolve().parent / "ocr"
 
 
 def _write_text_pdf(path: Path, title: str, lines: list[str]) -> None:
-    c = canvas.Canvas(str(path), pagesize=A4)
-    c.setFont("Helvetica-Bold", 16)
-    c.drawString(50, 790, title)
-    c.setFont("Helvetica", 11)
-    y = 755
-    for line in lines:
-        if line == "---":
-            c.line(50, y + 6, 540, y + 6)
-            y -= 14
-            continue
-        c.drawString(50, y, line)
-        y -= 20
-    c.save()
+    _write_pages_pdf(path, title, [lines])
 
 
 def _write_pages_pdf(path: Path, title: str, pages: list[list[str]]) -> None:

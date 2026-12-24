@@ -259,6 +259,7 @@ def test_sample_invoice_is_read_correctly(name, vendor, number, day, currency, s
                                "subtotal", "tax_amount", "total", "po_reference")]
     assert got == [vendor, number, day, currency, subtotal, tax, total, po]
     assert len(parsed["lines"]) == n_lines
+    assert sum(line["amount"] for line in parsed["lines"]) == pytest.approx(subtotal)
 
 
 @pytest.mark.parametrize("line,expected", [
@@ -269,3 +270,41 @@ def test_sample_invoice_is_read_correctly(name, vendor, number, day, currency, s
 ])
 def test_bank_account_is_the_number_not_the_label(line, expected):
     assert parse_bill([line], [])["fields"]["bank_account"] == expected
+
+
+@pytest.mark.parametrize("lines,expected", [
+    (["Total 1,180.00", "Total includes VAT of 180.00"], {"total": 1180, "tax_amount": 180}),
+    (["Total 1,180.00", "Total VAT included 180.00"], {"total": 1180, "tax_amount": 180}),
+    (["VAT (18%) incl. 180.00"], {"tax_amount": 180}),
+    (["Includes GST of 180.00"], {"tax_amount": 180}),
+    (["Total (incl. VAT) 1,180.00"], {"total": 1180, "tax_amount": None}),
+    (["Tax (on amount before tax) 180.00"], {"tax_amount": 180, "subtotal": None}),
+    (["Total 1,180.00", "Amount Paid 1,180.00", "Balance Due 0.00"], {"total": 1180}),
+    (["Total 1,180.00", "Previous balance due 300.00"], {"total": 1180}),
+    (["Apex Ltd", "From: 2026-10-01 To: 2026-10-31"], {"vendor_name": "Apex Ltd"}),
+    (["Apex Ltd", "From: Colombo Warehouse"], {"vendor_name": "Apex Ltd"}),
+    (["Copy Centre Ltd", "12 Main St"], {"vendor_name": "Copy Centre Ltd"}),
+    (["Original Foods (Pvt) Ltd", "12 Main St"], {"vendor_name": "Original Foods (Pvt) Ltd"}),
+    (["Sold To Solutions Ltd", "12 Main St"], {"vendor_name": "Sold To Solutions Ltd"}),
+    (["Original for recipient", "Apex Ltd"], {"vendor_name": "Apex Ltd"}),
+    (["Invoice No/Date: 4567 / 2026-10-01"], {"invoice_number": None}),
+    (["Invoice#/Ref: 889"], {"invoice_number": None}),
+    (["Invoice No: 45/Date: 12/10/2026"], {"invoice_number": "45"}),
+    (["Invoice No: INV/A/12"], {"invoice_number": "INV/A/12"}),
+    (["TIN-2000 tray 5.00"], {"vendor_tax_id": None}),
+    (["Sealant TIN.500ML x 2"], {"vendor_tax_id": None}),
+    (["Tin-2024A Container"], {"vendor_tax_id": None}),
+    (["Elevat: 123456"], {"vendor_tax_id": None}),
+    (["VAT ID: LKR123456"], {"vendor_tax_id": "LKR123456"}),
+    (["VAT No: AED100123456700003"], {"vendor_tax_id": "AED100123456700003"}),
+    (["TIN: SGD12345"], {"vendor_tax_id": "SGD12345"}),
+    (["VAT: CAD1250"], {"vendor_tax_id": None}),
+])
+def test_parser_keeps_what_it_read_before(lines, expected):
+    fields = parse_bill(lines, [])["fields"]
+    assert {key: fields[key] for key in expected} == expected
+
+
+def test_percentages_stay_in_line_item_descriptions():
+    lines = parse_bill(["Isopropyl 70% solution 3 4.00 12.00"], [])["lines"]
+    assert [(ln["description"], ln["quantity"], ln["amount"]) for ln in lines] == [("Isopropyl 70% solution", 3, 12)]
