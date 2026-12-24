@@ -293,7 +293,10 @@ def patch_bill(
     if bad_keys:
         raise HTTPException(422, f"Unknown bill fields: {', '.join(bad_keys)}")
 
-    updated = update_bill_fields(pool, user.org_id, str(bill["id"]), user.id, body.fields, body.lines)
+    try:
+        updated = update_bill_fields(pool, user.org_id, str(bill["id"]), user.id, body.fields, body.lines)
+    except IllegalBillTransition as exc:
+        raise HTTPException(409, str(exc))
     return {"bill": updated}
 
 
@@ -317,7 +320,8 @@ def confirm_bill(
 ):
     with pool.connection() as conn, conn.transaction():
         doc = conn.execute(
-            "select status from bill_documents where id = %s and org_id = %s",
+            # Locked, so an edit in flight finishes before the checks below are read.
+            "select status from bill_documents where id = %s and org_id = %s for update",
             (document_id, user.org_id),
         ).fetchone()
         if not doc:

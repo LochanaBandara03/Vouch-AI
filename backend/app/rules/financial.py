@@ -22,7 +22,7 @@ DUPLICATE_WINDOW = timedelta(days=7)
 MISMATCH_TOLERANCE = 0.05
 
 
-def _invoice_key(number) -> str:
+def invoice_key(number) -> str:
     """A vendor's invoice number with the usual re-keying tricks removed: case, separators, leading zeros."""
     if number is None or pd.isna(number):
         return ""
@@ -128,7 +128,7 @@ def duplicate_payment(f: Frames) -> list[Finding]:
                     add("same_invoice", rows[0], cur, invoice_id=invoice)
 
         if "invoice_number" in invoices:
-            keyed = invoices.assign(key=invoices["invoice_number"].map(_invoice_key))
+            keyed = invoices.assign(key=invoices["invoice_number"].map(invoice_key))
             first = {r["invoice_id"]: r for r in payments.dropna(subset=["invoice_id"])
                      .drop_duplicates("invoice_id").to_dict("records")}
             keyed = keyed[keyed["key"] != ""]
