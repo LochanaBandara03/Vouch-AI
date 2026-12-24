@@ -293,7 +293,10 @@ def patch_bill(
     if bad_keys:
         raise HTTPException(422, f"Unknown bill fields: {', '.join(bad_keys)}")
 
-    updated = update_bill_fields(pool, user.org_id, str(bill["id"]), user.id, body.fields, body.lines)
+    try:
+        updated = update_bill_fields(pool, user.org_id, str(bill["id"]), user.id, body.fields, body.lines)
+    except IllegalBillTransition as exc:
+        raise HTTPException(409, str(exc))
     return {"bill": updated}
 
 

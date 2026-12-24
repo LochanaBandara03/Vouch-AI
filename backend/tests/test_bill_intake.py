@@ -62,13 +62,13 @@ def test_repeated_invoice_numbers_are_kept_and_warned():
 
     rows, _, warnings = add_confirmed_invoices([csv_row(invoice_number="INV-000535")], [bill()], VENDORS, {})
     assert len(rows) == 1
-    assert codes(warnings) == ["repeated_invoice_number"]
+    assert codes(warnings) == ["repeated_invoice_number", "currency_unchecked"]
 
 
 def test_repeats_only_inside_the_csv_and_missing_numbers_are_not_warned():
     existing = [csv_row(), csv_row(invoice_id="I-2"), csv_row(invoice_id="I-3", invoice_number=None)]
     _, _, warnings = add_confirmed_invoices(existing, [bill(invoice_number=None)], VENDORS, {})
-    assert warnings == []
+    assert codes(warnings) == ["currency_unchecked"]
 
 
 def test_an_invoice_already_in_invoices_csv_is_not_added_again():
@@ -82,3 +82,17 @@ def test_an_invoice_already_in_invoices_csv_is_not_added_again():
 def test_mixed_currencies_are_refused():
     with pytest.raises(ValueError, match="different currencies"):
         add_confirmed_invoices([], [bill(), bill(id=SECOND, currency="EUR")], VENDORS, {})
+
+
+def test_a_skipped_invoice_reports_what_invoices_csv_holds():
+    existing = [csv_row(invoice_id="INV-3F2A9C1E", vendor_id="NEW-AAAA", po_id="PO9", amount="5")]
+    rows, preview, warnings = add_confirmed_invoices(existing, [bill()], VENDORS, {str(bill()["id"]): "V002"})
+    assert rows == []
+    assert (preview[0]["vendor_id"], preview[0]["po_id"], preview[0]["amount"]) == ("NEW-AAAA", "PO9", "5")
+    assert codes(warnings) == ["already_in_invoices_csv"]
+
+
+def test_combining_with_invoices_csv_says_its_currency_cannot_be_checked():
+    _, _, warnings = add_confirmed_invoices([csv_row()], [bill()], VENDORS, {})
+    assert codes(warnings) == ["currency_unchecked"]
+    assert "USD" in warnings[0]["message"] and warnings[0]["bill_id"] is None

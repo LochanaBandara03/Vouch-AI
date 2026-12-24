@@ -3,7 +3,7 @@ import pandas as pd
 
 from app.agents.explain import explain
 from app.rules.financial import (
-    _invoice_key, approval_after_payment, approval_log_mismatch, bank_change_before_payment, duplicate_payment,
+    invoice_key, approval_after_payment, approval_log_mismatch, bank_change_before_payment, duplicate_payment,
     employee_vendor_match, round_amount, split_payment,
 )
 
@@ -30,10 +30,10 @@ def invoices(*rows):
     return pd.DataFrame(rows, columns=["invoice_id", "invoice_number", "vendor_id", "amount"])
 
 
-def test_invoice_keys_ignore_case_separators_and_leading_zeros():
-    assert _invoice_key("001234") == _invoice_key("1234") == _invoice_key("001-234") == "1234"
-    assert _invoice_key("ab-12") == "AB12"
-    assert _invoice_key(None) == _invoice_key(float("nan")) == ""
+def testinvoice_keys_ignore_case_separators_and_leading_zeros():
+    assert invoice_key("001234") == invoice_key("1234") == invoice_key("001-234") == "1234"
+    assert invoice_key("ab-12") == "AB12"
+    assert invoice_key(None) == invoice_key(float("nan")) == ""
 
 
 def test_duplicate_reports_the_strongest_match_once_per_payment():

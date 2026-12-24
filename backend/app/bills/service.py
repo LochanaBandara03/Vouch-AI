@@ -19,7 +19,7 @@ from app.bills.export import (
     net_amount,
     require_one_currency,
 )
-from app.bills.lifecycle import check_transition
+from app.bills.lifecycle import IllegalBillTransition, check_transition
 from app.bills.llm_extract import fill_missing_with_llm
 from app.bills.ocr import MIME_EXT, extract_tokens, group_lines
 from app.bills.parse import parse_bill
@@ -263,11 +263,11 @@ def update_bill_fields(
     """Apply human corrections to a bill, log bill_edits, and re-run validation."""
     with pool.connection() as conn, conn.transaction():
         # Same lock as bulk confirm, so an edit and a confirm cannot interleave.
-        conn.execute(
-            """select d.id from bill_documents d join bills b on b.document_id = d.id
+        doc = conn.execute(
+            """select d.status from bill_documents d join bills b on b.document_id = d.id
                where b.id = %s and d.org_id = %s for update of d, b""",
             (bill_id, org_id),
-        )
+        ).fetchone()
         bill = conn.execute(
             "select * from bills where id = %s and org_id = %s",
             (bill_id, org_id),
@@ -278,6 +278,7 @@ def update_bill_fields(
         meta = dict(bill.get("field_meta") or {})
         fields = {f: bill.get(f) for f in HEADER_FIELDS}
 
+        changed = lines is not None
         for f, new_val in updates.items():
             if f not in HEADER_FIELDS:
                 continue
@@ -291,8 +292,13 @@ def update_bill_fields(
                    values (%s, %s, %s, %s, %s, %s)""",
                 (bill_id, org_id, f, Jsonb(old_val), Jsonb(new_val), user_id),
             )
+            changed = True
             fields[f] = new_val
             meta[f] = {"value": new_val, "confidence": 1.0, "source": "human", "page": None, "bbox": None}
+
+        if changed and doc and doc["status"] == "confirmed":
+            # Raising undoes the edit log rows above: what a person confirmed is what the audit gets.
+            raise IllegalBillTransition("This invoice is confirmed and can no longer be changed")
 
         if lines is not None:
             conn.execute("delete from bill_lines where bill_id = %s and org_id = %s", (bill_id, org_id))

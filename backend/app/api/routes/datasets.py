@@ -55,7 +55,7 @@ def _overrides(raw: str) -> dict[str, str]:
     return {str(k).lower(): v for k, v in picks.items() if v}
 
 
-def _merge_bills(conn, org_id: str, bill_ids: list[uuid.UUID], parsed: dict[str, list[list]], overrides: str):
+def _bill_rows(conn, org_id: str, bill_ids: list[uuid.UUID], parsed: dict[str, list[list]], overrides: str):
     """The chosen confirmed bills as invoice rows, matched against the uploaded vendors.csv."""
     if len(bill_ids) > MAX_BILLS:
         raise HTTPException(422, f"Choose at most {MAX_BILLS} confirmed invoices")
@@ -83,9 +83,9 @@ async def preview_invoices(
     if invoices is not None:
         parsed["invoices"] = _parse("invoices", await invoices.read())
     with pool.connection() as conn:
-        bills, _, preview, warnings = _merge_bills(conn, user.org_id, bill_ids, parsed, vendor_overrides)
+        bills, _, preview, warnings = _bill_rows(conn, user.org_id, bill_ids, parsed, vendor_overrides)
     return {"invoices": preview, "warnings": warnings, "currency": bills[0].get("currency"),
-            "csv_rows": len(parsed.get("invoices", []))}
+            "csv_count": len(parsed.get("invoices", []))}
 
 
 @router.post("/datasets", status_code=201)
@@ -113,9 +113,9 @@ async def upload_dataset(
 
     # One transaction: a bad file leaves nothing behind.
     with pool.connection() as conn, conn.transaction():
-        bills, preview = [], []
+        preview = []
         if bill_ids:
-            bills, rows, preview, warnings = _merge_bills(conn, user.org_id, bill_ids, parsed, vendor_overrides)
+            _, rows, preview, warnings = _bill_rows(conn, user.org_id, bill_ids, parsed, vendor_overrides)
             parsed["invoices"] = [*parsed.get("invoices", []), *rows]
         dataset_id = conn.execute(
             "insert into datasets (org_id, name, row_counts, created_by) values (%s, %s, %s, %s) returning id",
@@ -125,7 +125,7 @@ async def upload_dataset(
             with conn.cursor().copy(f"copy {table} ({cols}) from stdin") as copy:
                 for row in rows:
                     copy.write_row([dataset_id, user.org_id, *row])
-        for entry in preview:
+        for entry in (e for e in preview if not e["skipped"]):
             record_promotion(conn, user.org_id, entry["bill_id"], dataset_id, entry["vendor_id"],
                              entry["po_id"], entry["invoice_id"])
         counts = {t: len(r) for t, r in parsed.items()}

@@ -5,7 +5,7 @@ from collections import Counter
 from typing import Any
 
 from app.bills.export import AUDIT_COLUMNS, audit_row, match_vendor, require_one_currency
-from app.rules.financial import _invoice_key
+from app.rules.financial import invoice_key
 
 
 def add_confirmed_invoices(
@@ -29,7 +29,7 @@ def add_confirmed_invoices(
             raise ValueError(f"Vendor {vendor_id} is not in vendors.csv")
 
     id_at, number_at = AUDIT_COLUMNS.index("invoice_id"), AUDIT_COLUMNS.index("invoice_number")
-    csv_ids = {row[id_at] for row in csv_rows}
+    csv_by_id = {row[id_at]: row for row in csv_rows}
     rows: list[list] = []
     preview: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
@@ -41,17 +41,18 @@ def add_confirmed_invoices(
     for bill in bills:
         picked = overrides.get(str(bill["id"]))
         row = audit_row(bill, vendors, picked)
-        entry = row | {
+        # The same ID means the same bill, downloaded earlier: loading it twice would fake a duplicate.
+        in_csv = csv_by_id.get(row["invoice_id"])
+        entry = (dict(zip(AUDIT_COLUMNS, in_csv)) if in_csv else row) | {
             "bill_id": str(bill["id"]),
             "vendor_name": bill.get("vendor_name"),
-            "matched": bool(picked or match_vendor(bill, vendors)),
-            # The same ID means the same bill, downloaded earlier: loading it twice would fake a duplicate.
-            "skipped": row["invoice_id"] in csv_ids,
+            "matched": bool(in_csv or picked or match_vendor(bill, vendors)),
+            "skipped": bool(in_csv),
         }
         preview.append(entry)
         if entry["skipped"]:
             warn("already_in_invoices_csv", entry,
-                 f"{entry['invoice_id']} is already in invoices.csv and will not be added again")
+                 f"{entry['invoice_id']} is already in invoices.csv; that row is used and it is not added again")
             continue
         rows.append([row[c] for c in AUDIT_COLUMNS])
         if not entry["matched"]:
@@ -59,10 +60,14 @@ def add_confirmed_invoices(
                  f"{entry['vendor_name'] or 'An unnamed vendor'} is not in vendors.csv and gets the ID {row['vendor_id']}")
 
     # Compared the way the audit compares them, so "INV 001" and "inv-1" are one number.
-    counts = Counter(_invoice_key(row[number_at]) for row in [*csv_rows, *rows])
+    counts = Counter(invoice_key(row[number_at]) for row in [*csv_rows, *rows])
     for entry in preview:
-        key = _invoice_key(entry["invoice_number"])
+        key = invoice_key(entry["invoice_number"])
         if key and not entry["skipped"] and counts[key] > 1:
             warn("repeated_invoice_number", entry,
                  f"Invoice number {entry['invoice_number']} appears {counts[key]} times; every copy is kept")
+    if csv_rows and rows:
+        currency = str(bills[0].get("currency") or "unknown").upper()
+        warnings.append({"code": "currency_unchecked", "bill_id": None, "invoice_number": None,
+                         "message": f"invoices.csv has no currency column: check its amounts are in {currency}"})
     return rows, preview, warnings

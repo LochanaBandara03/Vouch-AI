@@ -249,7 +249,8 @@ function BillReviewDetail({ documentId }: { documentId: string }) {
               <h2 className="text-sm font-medium">Extracted Fields</h2>
               <button
                 type="submit"
-                disabled={busy || !bill}
+                disabled={busy || !bill || doc.status === "confirmed"}
+                title={doc.status === "confirmed" ? "A confirmed invoice can no longer be changed" : undefined}
                 className="rounded-full bg-ink px-4 py-1 text-xs font-medium text-mist hover:bg-ink/85 disabled:opacity-40"
               >
                 Save Edits
