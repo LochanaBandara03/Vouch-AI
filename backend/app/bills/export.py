@@ -95,20 +95,22 @@ def _write(columns: list[str], rows: list[dict[str, Any]]) -> str:
     return out.getvalue()
 
 
+def audit_row(bill: dict[str, Any], vendors: list[dict[str, Any]], vendor_id: str | None = None) -> dict[str, Any]:
+    """One bill as an `invoices` record. `vendor_id` is a person's pick and beats the match."""
+    return {
+        "invoice_id": invoice_id(bill),
+        "invoice_number": bill.get("invoice_number"),
+        "po_id": bill.get("po_reference"),
+        "vendor_id": vendor_id or match_vendor(bill, vendors) or temporary_vendor_id(bill),
+        "amount": net_amount(bill),
+        "invoice_date": bill.get("invoice_date"),
+    }
+
+
 def audit_csv(bills: list[dict[str, Any]], vendors: list[dict[str, Any]]) -> str:
     """invoices.csv in the columns the audit upload expects."""
     require_one_currency([b.get("currency") for b in bills])
-    return _write(AUDIT_COLUMNS, [
-        {
-            "invoice_id": invoice_id(b),
-            "invoice_number": b.get("invoice_number"),
-            "po_id": b.get("po_reference"),
-            "vendor_id": match_vendor(b, vendors) or temporary_vendor_id(b),
-            "amount": net_amount(b),
-            "invoice_date": b.get("invoice_date"),
-        }
-        for b in bills
-    ])
+    return _write(AUDIT_COLUMNS, [audit_row(b, vendors) for b in bills])
 
 
 def full_csv(

@@ -469,7 +469,8 @@ All endpoints except `/health` require `Authorization: Bearer <JWT>`.
 | GET | `/health` | public | Liveness check |
 | GET | `/me` | any, including pending | Current user: `id, email, role, status, requested_role, org_id`. Every other route returns `403` while `status` is `pending`. |
 | GET | `/datasets` | any | List the organisation's datasets |
-| POST | `/datasets` | admin, auditor | Multipart upload: `name` plus six CSVs named after their tables. Loaded with `COPY` in one transaction. Unknown files such as `labels.csv` are ignored. |
+| POST | `/datasets` | admin, auditor | Multipart upload: `name` plus six CSVs named after their tables. Loaded with `COPY` in one transaction. Unknown files such as `labels.csv` are ignored. Confirmed OCR invoices may be added with `bill_ids` (then `invoices.csv` is optional); they are matched against `vendors.csv`, `vendor_overrides` holds picked vendors, and `warnings` come back. |
+| POST | `/datasets/preview-invoices` | admin, auditor | What `/datasets` would do with those `bill_ids`: each invoice's vendor match and the warnings. Writes nothing. |
 | POST | `/bills/confirm-clean` | admin, auditor | Confirm the listed `document_ids` that have no checks, no duplicate and no doubtful field. Returns `{confirmed}`. |
 | POST | `/bills/export` | admin, auditor | CSV download of confirmed `bill_ids`: `kind: "audit"` gives `invoices.csv` for the upload form (one currency only), `"full"` gives every extracted value, one row per line item. Optional `dataset_id` supplies vendor IDs; unknown vendors get a `NEW-` ID. |
 | POST | `/runs` | admin, auditor | Start an audit `{dataset_id, scope}`. Returns `202` and runs in the background. |
