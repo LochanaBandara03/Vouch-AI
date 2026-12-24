@@ -5,13 +5,20 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Response, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from psycopg_pool import ConnectionPool
 
 from app.agents.llm import get_llm
 from app.bills.lifecycle import IllegalBillTransition, check_transition
 from app.bills.ocr import MIME_EXT, render_page_png, sha256_hex, sniff_mime
-from app.bills.service import HEADER_FIELDS, extract_document, promote_bills_to_dataset, update_bill_fields
+from app.bills.service import (
+    HEADER_FIELDS,
+    confirm_clean_bills,
+    extract_document,
+    promote_bills_to_dataset,
+    update_bill_fields,
+)
+from app.bills.validate import is_clean
 from app.bills.storage import LocalFileStore
 from app.core.config import get_settings
 from app.core.db import get_pool
@@ -38,6 +45,10 @@ class PatchBillBody(BaseModel):
 
 class ConfirmBillBody(BaseModel):
     override_note: str | None = None
+
+
+class ConfirmCleanBody(BaseModel):
+    document_ids: list[uuid.UUID] = Field(min_length=1, max_length=200)
 
 
 class PromoteBillsBody(BaseModel):
@@ -165,6 +176,7 @@ def list_bills(
             "min_confidence": round(min(confs), 3) if confs else None,
             "blocking_checks": sum(1 for c in checks if c.get("severity") == "block"),
             "warning_checks": sum(1 for c in checks if c.get("severity") == "warn"),
+            "clean": r["status"] == "needs_review" and r.get("bill_id") is not None and is_clean(r, meta, checks),
             "matched_dataset_id": str(r["matched_dataset_id"]) if r.get("matched_dataset_id") else None,
             "promoted_invoice_id": r.get("promoted_invoice_id"),
         })
@@ -271,6 +283,17 @@ def patch_bill(
 
     updated = update_bill_fields(pool, user.org_id, str(bill["id"]), user.id, body.fields, body.lines)
     return {"bill": updated}
+
+
+@router.post("/confirm-clean")
+def confirm_clean(
+    body: ConfirmCleanBody,
+    user: CurrentUser = Depends(require_role("admin", "auditor")),
+    pool: ConnectionPool = Depends(get_pool),
+):
+    """Confirm the listed invoices that have no warnings and no doubtful fields; leave the rest for review."""
+    ids = [str(i) for i in body.document_ids]
+    return {"confirmed": confirm_clean_bills(pool, user.org_id, user.id, ids)}
 
 
 @router.post("/{document_id}/confirm")

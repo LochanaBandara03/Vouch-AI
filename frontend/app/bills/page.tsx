@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+import ConfirmDialog from "@/components/ConfirmDialog";
 import Shell from "@/components/Shell";
 import { api, BillSummary, Dataset } from "@/lib/api";
 
@@ -23,6 +24,7 @@ function BillsWorkspace() {
   const [datasetId, setDatasetId] = useState("");
   const [uploading, setUploading] = useState(false);
   const [promoting, setPromoting] = useState(false);
+  const [askConfirm, setAskConfirm] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -71,6 +73,19 @@ function BillsWorkspace() {
     }
   }
 
+  async function onConfirmClean() {
+    setAskConfirm(false);
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await api.confirmCleanBills(cleanIds);
+      setMsg(`Confirmed ${res.confirmed.length} invoice(s).`);
+      await load();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  }
+
   function toggleSelect(billId: string) {
     setSelected((prev) => (prev.includes(billId) ? prev.filter((x) => x !== billId) : [...prev, billId]));
   }
@@ -108,6 +123,8 @@ function BillsWorkspace() {
   }
 
   const confirmedCount = bills.filter((b) => b.status === "confirmed").length;
+  const cleanIds = bills.filter((b) => b.clean).map((b) => b.document_id).slice(0, 200);
+  const toReview = bills.filter((b) => b.status === "needs_review").length;
 
   return (
     <div className="space-y-8">
@@ -133,6 +150,29 @@ function BillsWorkspace() {
 
       {err && <p className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900">{err}</p>}
       {msg && <p className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">{msg}</p>}
+
+      {cleanIds.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-ink/15 bg-paper p-5">
+          <p className="text-sm text-muted">
+            {cleanIds.length} of {toReview} invoice(s) waiting for review have no warnings and no doubtful fields.
+          </p>
+          <button
+            type="button"
+            onClick={() => setAskConfirm(true)}
+            className="rounded-full bg-ink px-5 py-2 text-sm font-medium text-mist hover:bg-ink/85"
+          >
+            Confirm {cleanIds.length} with no warnings
+          </button>
+        </div>
+      )}
+      <ConfirmDialog
+        open={askConfirm}
+        title="Confirm without opening?"
+        message={`${cleanIds.length} invoice(s) will be marked confirmed using the extracted values.`}
+        confirmLabel="Confirm"
+        onConfirm={onConfirmClean}
+        onCancel={() => setAskConfirm(false)}
+      />
 
       {confirmedCount > 0 && (
         <form onSubmit={onPromote} className="rounded-2xl border border-ink/15 bg-paper p-5 space-y-4">

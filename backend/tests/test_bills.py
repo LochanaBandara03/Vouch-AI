@@ -13,7 +13,7 @@ from app.bills.llm_extract import fill_missing_with_llm
 from app.bills.ocr import extract_tokens, group_lines, sniff_mime
 from app.bills.parse import parse_amount, parse_bill, parse_date_str
 from app.bills.storage import LocalFileStore
-from app.bills.validate import validate_bill
+from app.bills.validate import is_clean, validate_bill
 
 
 def _make_pdf_bytes(lines: list[str]) -> bytes:
@@ -322,3 +322,41 @@ def test_percentages_stay_in_line_item_descriptions():
 def test_neighbouring_text_does_not_change_a_field(lines, expected):
     fields = parse_bill(lines, [])["fields"]
     assert {key: fields[key] for key in expected} == expected
+
+
+def _read_sample(name):
+    tokens, _, _ = extract_tokens((SAMPLES / f"invoice_{name}.pdf").read_bytes(), "application/pdf")
+    parsed = parse_bill(group_lines(tokens), tokens)
+    checks, meta = validate_bill(parsed["fields"], parsed["lines"], parsed["field_meta"],
+                                 date_ambiguous=parsed["date_ambiguous"])
+    return parsed["fields"], meta, checks
+
+
+@pytest.mark.parametrize("name,clean", [
+    ("01_text_layer_clean", True),
+    ("03_european_eur", True),
+    ("06_vendor_not_at_top", True),
+    ("05_math_mismatch", False),     # blocking check
+    ("07_other_labels", False),      # invoice number only from "Reference:"
+    ("10_compact_header", False),    # ambiguous date warning
+])
+def test_only_clean_samples_can_be_bulk_confirmed(name, clean):
+    assert is_clean(*_read_sample(name)) is clean
+
+
+@pytest.mark.parametrize("change", [
+    {"total": {"confidence": 0.6, "source": "llm_grounded"}},
+    {"subtotal": {"confidence": 0.7}},
+    {"invoice_number": {"value": None, "confidence": 0.0}},
+])
+def test_a_doubtful_field_needs_a_person(change):
+    fields, meta, checks = _read_sample("01_text_layer_clean")
+    for name, patch in change.items():
+        meta[name] = {**meta[name], **patch}
+        fields[name] = patch.get("value", fields[name])
+    assert is_clean(fields, meta, checks) is False
+
+
+def test_a_missing_vendor_needs_a_person():
+    fields, meta, checks = _read_sample("01_text_layer_clean")
+    assert is_clean({**fields, "vendor_name": None}, meta, checks) is False

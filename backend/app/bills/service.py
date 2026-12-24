@@ -15,7 +15,7 @@ from app.bills.llm_extract import fill_missing_with_llm
 from app.bills.ocr import MIME_EXT, extract_tokens, group_lines
 from app.bills.parse import parse_bill
 from app.bills.storage import FileStore
-from app.bills.validate import validate_bill
+from app.bills.validate import is_clean, validate_bill
 
 EXTRACTOR_VERSION = "rapidocr-v1"
 HEADER_FIELDS = (
@@ -271,6 +271,33 @@ def update_bill_fields(
             ),
         )
         return conn.execute("select * from bills where id = %s and org_id = %s", (bill_id, org_id)).fetchone()
+
+
+def confirm_clean_bills(pool: ConnectionPool, org_id: str, user_id: str, document_ids: list[str]) -> list[str]:
+    """Confirm those of the listed documents that are still clean. Returns the confirmed document ids."""
+    with pool.connection() as conn, conn.transaction():
+        rows = conn.execute(
+            """select b.*, d.id as document_id
+               from bill_documents d
+               join bills b on b.document_id = d.id and b.org_id = d.org_id
+               where d.org_id = %s and d.status = 'needs_review' and d.id = any(%s::uuid[])
+               for update of d""",
+            (org_id, document_ids),
+        ).fetchall()
+        confirmed = [r["document_id"] for r in rows
+                     if is_clean(r, r.get("field_meta") or {}, r.get("checks") or [])]
+        for document_id in confirmed:
+            check_transition("needs_review", "confirmed")
+            conn.execute(
+                "update bill_documents set status = 'confirmed', updated_at = now() where id = %s and org_id = %s",
+                (document_id, org_id),
+            )
+            conn.execute(
+                "update bills set confirmed_by = %s, confirmed_at = now(), updated_at = now() "
+                "where document_id = %s and org_id = %s",
+                (user_id, document_id, org_id),
+            )
+    return [str(document_id) for document_id in confirmed]
 
 
 def promote_bills_to_dataset(

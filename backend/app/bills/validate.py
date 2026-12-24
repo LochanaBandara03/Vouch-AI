@@ -99,3 +99,20 @@ def validate_bill(
         updated_meta[k] = m
 
     return checks, updated_meta
+
+
+# Below this, a value was guessed (top-of-page, line sum, "$", language model) and needs a look.
+CLEAN_CONFIDENCE = 0.8
+
+
+def is_clean(fields: dict[str, Any], field_meta: dict[str, dict[str, Any]], checks: list[dict[str, Any]]) -> bool:
+    """True when a bill may be confirmed in bulk, without anyone opening it."""
+    required = ("invoice_number", "invoice_date", "total", "currency")
+    if checks or not fields.get("vendor_name") or any(fields.get(f) is None for f in required):
+        return False
+    # The vendor name is only presence-checked: the top-of-page guess is always below the threshold.
+    return all(
+        float((field_meta.get(f) or {}).get("confidence") or 0) >= CLEAN_CONFIDENCE
+        for f in (*required, "subtotal", "tax_amount", "po_reference")
+        if fields.get(f) is not None
+    )
