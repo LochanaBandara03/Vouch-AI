@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import io
+import json
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -11,6 +14,7 @@ from reportlab.pdfgen import canvas
 from app.bills.lifecycle import IllegalBillTransition, check_transition
 from app.bills.llm_extract import fill_missing_with_llm
 from app.bills.ocr import extract_tokens, group_lines, sniff_mime
+from app.bills.service import plain_value
 from app.bills.parse import parse_amount, parse_bill, parse_date_str
 from app.bills.storage import LocalFileStore
 from app.bills.validate import is_clean, validate_bill
@@ -347,6 +351,9 @@ def test_only_clean_samples_can_be_bulk_confirmed(name, clean):
 @pytest.mark.parametrize("change", [
     {"total": {"confidence": 0.6, "source": "llm_grounded"}},
     {"subtotal": {"confidence": 0.7}},
+    {"tax_amount": {"value": None, "confidence": 0.0}},
+    {"vendor_name": {"confidence": 0.3}},
+    {"vendor_name": {"source": "llm_grounded"}},
     {"invoice_number": {"value": None, "confidence": 0.0}},
 ])
 def test_a_doubtful_field_needs_a_person(change):
@@ -360,3 +367,28 @@ def test_a_doubtful_field_needs_a_person(change):
 def test_a_missing_vendor_needs_a_person():
     fields, meta, checks = _read_sample("01_text_layer_clean")
     assert is_clean({**fields, "vendor_name": None}, meta, checks) is False
+
+
+def _ocr_token(text, score):
+    return {"page": 1, "text": text, "score": score, "bbox": None, "source": "ocr"}
+
+
+@pytest.mark.parametrize("written,key", [
+    ("Total: 7,250.00", "total"),
+    ("Date: 25 Mar 2026", "invoice_date"),
+])
+def test_a_badly_scanned_value_keeps_its_low_score(written, key):
+    tokens = [_ocr_token("Acme Ltd", 0.99), _ocr_token(written, 0.3)]
+    meta = parse_bill([t["text"] for t in tokens], tokens)["field_meta"]
+    assert meta[key]["confidence"] < 0.4
+
+
+@pytest.mark.parametrize("field,stored,sent", [
+    ("total", Decimal("1650.00"), 1650.0),
+    ("total", Decimal("1650.00"), "1650"),
+    ("invoice_date", date(2026, 10, 12), "2026-10-12"),
+    ("due_date", None, ""),
+])
+def test_an_unchanged_value_compares_equal_and_is_json_safe(field, stored, sent):
+    assert plain_value(field, stored) == plain_value(field, sent)
+    json.dumps(plain_value(field, stored))

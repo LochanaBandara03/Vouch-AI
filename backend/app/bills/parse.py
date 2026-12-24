@@ -110,22 +110,32 @@ def parse_date_str(raw: str | None) -> tuple[str | None, bool]:
     return None, False
 
 
-def _token_score_for_text(value_str: str, tokens: list[dict[str, Any]]) -> tuple[float, str, int | None, Any]:
-    """Find best matching token(s) for a parsed value to derive OCR score & source."""
-    needle = re.sub(r"\s+", "", value_str).lower()
-    if not needle:
-        return 0.7, "heuristic", None, None
+def _token_holds(value: Any, text: str) -> bool:
+    """Whether a token shows this value, however it was written ("7,250.00", "25 Mar 2026")."""
+    if isinstance(value, float):
+        return value in _extract_amounts_on_line(text)
+    needle = re.sub(r"\s+", "", str(value)).lower()
+    if needle in re.sub(r"\s+", "", text).lower():
+        return True
+    return re.fullmatch(r"\d{4}-\d{2}-\d{2}", needle) is not None and parse_date_str(text)[0] == needle
+
+
+def _token_score_for_text(value: Any, tokens: list[dict[str, Any]]) -> tuple[float, str, int | None, Any]:
+    """Find the token holding a parsed value, to derive its OCR score and source."""
     for tok in tokens:
-        hay = re.sub(r"\s+", "", str(tok.get("text", ""))).lower()
-        if needle in hay or hay in needle:
+        if _token_holds(value, str(tok.get("text", ""))):
             return float(tok.get("score", 1.0)), str(tok.get("source", "ocr")), tok.get("page"), tok.get("bbox")
-    return 0.85, "ocr", None, None
+    if not tokens:
+        return 0.85, "ocr", None, None
+    # Not found (a currency from its symbol, a value split over tokens): assume the worst reading.
+    worst = min(tokens, key=lambda t: float(t.get("score", 1.0)))
+    return float(worst.get("score", 1.0)), str(worst.get("source", "ocr")), None, None
 
 
 def _make_meta(value: Any, method_weight: float, tokens: list[dict[str, Any]]) -> dict[str, Any]:
     if value is None or value == "":
         return {"value": None, "confidence": 0.0, "source": "missing", "page": None, "bbox": None}
-    ocr_score, source, page, bbox = _token_score_for_text(str(value), tokens)
+    ocr_score, source, page, bbox = _token_score_for_text(value, tokens)
     if source == "text_layer":
         conf = round(min(1.0, ocr_score * (1.0 if method_weight >= 0.9 else method_weight)), 3)
     else:

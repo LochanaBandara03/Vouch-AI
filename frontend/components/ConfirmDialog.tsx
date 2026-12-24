@@ -30,7 +30,7 @@ export default function ConfirmDialog({ open, title, message, confirmLabel, onCo
       className="m-auto w-[min(92vw,26rem)] rounded-[2rem] border border-ink/15 bg-paper p-6 text-ink shadow-xl backdrop:bg-ink/40"
     >
       <h2 id="confirm-title" className="text-2xl">{title}</h2>
-      <p id="confirm-message" className="mt-2 text-sm text-muted">{message}</p>
+      <p id="confirm-message" className="mt-2 whitespace-pre-line text-sm text-muted">{message}</p>
       <div className="mt-6 flex justify-end gap-2">
         <button type="button" onClick={onCancel}
           className="rounded-full border border-ink/25 px-5 py-2 text-sm text-ink hover:bg-sage-soft">Cancel</button>

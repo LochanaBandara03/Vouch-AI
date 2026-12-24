@@ -25,6 +25,7 @@ function BillsWorkspace() {
   const [uploading, setUploading] = useState(false);
   const [promoting, setPromoting] = useState(false);
   const [askConfirm, setAskConfirm] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -77,12 +78,19 @@ function BillsWorkspace() {
     setAskConfirm(false);
     setErr(null);
     setMsg(null);
+    setConfirming(true);
     try {
       const res = await api.confirmCleanBills(cleanIds);
-      setMsg(`Confirmed ${res.confirmed.length} invoice(s).`);
+      const skipped = cleanIds.length - res.confirmed.length;
+      setMsg(
+        `Confirmed ${res.confirmed.length} invoice(s).` +
+          (skipped ? ` ${skipped} changed in the meantime and still need review.` : "")
+      );
       await load();
     } catch (e) {
       setErr((e as Error).message);
+    } finally {
+      setConfirming(false);
     }
   }
 
@@ -123,7 +131,12 @@ function BillsWorkspace() {
   }
 
   const confirmedCount = bills.filter((b) => b.status === "confirmed").length;
-  const cleanIds = bills.filter((b) => b.clean).map((b) => b.document_id).slice(0, 200);
+  const clean = bills.filter((b) => b.clean).slice(0, 1000);
+  const cleanIds = clean.map((b) => b.document_id);
+  const cleanList = clean
+    .slice(0, 10)
+    .map((b) => `${b.vendor_name} · ${b.invoice_number} · ${b.currency} ${b.total?.toFixed(2)}`)
+    .join("\n");
   const toReview = bills.filter((b) => b.status === "needs_review").length;
 
   return (
@@ -159,7 +172,8 @@ function BillsWorkspace() {
           <button
             type="button"
             onClick={() => setAskConfirm(true)}
-            className="rounded-full bg-ink px-5 py-2 text-sm font-medium text-mist hover:bg-ink/85"
+            disabled={confirming}
+            className="rounded-full bg-ink px-5 py-2 text-sm font-medium text-mist hover:bg-ink/85 disabled:opacity-40"
           >
             Confirm {cleanIds.length} with no warnings
           </button>
@@ -168,7 +182,8 @@ function BillsWorkspace() {
       <ConfirmDialog
         open={askConfirm}
         title="Confirm without opening?"
-        message={`${cleanIds.length} invoice(s) will be marked confirmed using the extracted values.`}
+        message={`These will be marked confirmed using the extracted values:\n\n${cleanList}` +
+          (clean.length > 10 ? `\n…and ${clean.length - 10} more` : "")}
         confirmLabel="Confirm"
         onConfirm={onConfirmClean}
         onCancel={() => setAskConfirm(false)}
