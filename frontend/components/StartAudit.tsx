@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ConfirmedInvoices, { appendInvoices, useConfirmedInvoices } from "@/components/ConfirmedInvoices";
 import { api, Dataset } from "@/lib/api";
 
@@ -25,6 +25,10 @@ export default function StartAudit({ datasets, onImported }: { datasets: Dataset
   const optional = confirmed.selected.length ? [...OPTIONAL, "invoices"] : OPTIONAL;
   const missing = REQUIRED.filter((t) => !files[t] && !optional.includes(t));
   const selected = datasetId || datasets[0]?.id || "";
+
+  // The import button can be far below the message, so bring a new error into view.
+  const errorRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { if (error) errorRef.current?.scrollIntoView({ block: "nearest" }); }, [error]);
 
   // Each pick adds to what is already chosen, so files can be added one at a time or in a batch.
   function pick(input: HTMLInputElement) {
@@ -61,7 +65,7 @@ export default function StartAudit({ datasets, onImported }: { datasets: Dataset
       setDatasetId(created.id);
       setFiles({});
       setIgnored([]);
-      confirmed.reset();
+      confirmed.imported();
       setNotice(`"${created.name}" imported and selected. Run the audit below.`);
     } catch (err) {
       setError((err as Error).message);
@@ -89,7 +93,7 @@ export default function StartAudit({ datasets, onImported }: { datasets: Dataset
 
   return (
     <section aria-label="Start an audit" className="space-y-5 rounded-[2rem] border border-ink/15 bg-paper p-5">
-      {error && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900">{error}</p>}
+      {error && <p ref={errorRef} role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900">{error}</p>}
       {notice && <p role="status" className="rounded-xl bg-sage-soft p-3 text-sm text-ink">{notice}</p>}
 
       <form onSubmit={importData} className="space-y-3">
@@ -107,7 +111,7 @@ export default function StartAudit({ datasets, onImported }: { datasets: Dataset
               className="sr-only" />
           </label>
           {Object.keys(files).length > 0 && (
-            <button type="button" onClick={clearFiles} className="px-2 text-sm text-muted underline underline-offset-2 hover:text-ink">
+            <button type="button" onClick={clearFiles} disabled={busy} className="px-2 text-sm text-muted underline underline-offset-2 hover:text-ink">
               Clear
             </button>
           )}

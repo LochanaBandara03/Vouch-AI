@@ -125,6 +125,7 @@ export type InvoicePreview = {
     bill_id: string; invoice_id: string; invoice_number: string | null; po_id: string | null;
     vendor_id: string; vendor_name: string | null; matched: boolean; skipped: boolean;
     amount: number | string | null; // text when the row comes from invoices.csv
+    invoice_date: string | null;
   }[];
   warnings: { code: string; bill_id: string | null; invoice_number: string | null; message: string }[];
   currency: string | null; csv_count: number;
