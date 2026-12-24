@@ -24,6 +24,8 @@ function BillsWorkspace() {
   const [datasetId, setDatasetId] = useState("");
   const [uploading, setUploading] = useState(false);
   const [promoting, setPromoting] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [vendorSource, setVendorSource] = useState("");
   const [askConfirm, setAskConfirm] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -101,6 +103,25 @@ function BillsWorkspace() {
   function selectAllConfirmed() {
     const ids = bills.filter((b) => b.status === "confirmed" && b.bill_id).map((b) => b.bill_id!);
     setSelected(ids);
+  }
+
+  async function onDownload(kind: "audit" | "full") {
+    setErr(null);
+    setMsg(null);
+    setDownloading(true);
+    try {
+      const blob = await api.exportBills(selected, kind, vendorSource);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = kind === "audit" ? "invoices.csv" : "invoices_full.csv";
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setDownloading(false);
+    }
   }
 
   async function onPromote(e: React.FormEvent) {
@@ -191,7 +212,7 @@ function BillsWorkspace() {
         <form onSubmit={onPromote} className="rounded-2xl border border-ink/15 bg-paper p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="font-medium text-ink">Build / Populate Dataset from Confirmed Bills</h2>
+              <h2 className="font-medium text-ink">Use Confirmed Bills</h2>
               <p className="text-xs text-muted">
                 Selected {selected.length} of {confirmedCount} confirmed bill(s). Uses subtotal (net) as invoice amount.
               </p>
@@ -205,7 +226,46 @@ function BillsWorkspace() {
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-4 text-sm">
+          <div className="flex flex-wrap items-center gap-3 text-sm">
+            <label className="flex items-center gap-2">
+              Vendor IDs from
+              <select
+                value={vendorSource}
+                onChange={(e) => setVendorSource(e.target.value)}
+                className="rounded-lg border border-ink/20 bg-white px-3 py-1.5 text-sm"
+              >
+                <option value="">no vendor list (temporary IDs)</option>
+                {datasets.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              onClick={() => onDownload("audit")}
+              disabled={downloading || selected.length === 0}
+              className="ml-auto rounded-full border border-ink/30 px-5 py-2 text-sm font-medium text-ink hover:bg-ink/5 disabled:opacity-40"
+            >
+              Download invoices.csv
+            </button>
+            <button
+              type="button"
+              onClick={() => onDownload("full")}
+              disabled={downloading || selected.length === 0}
+              className="rounded-full border border-ink/30 px-5 py-2 text-sm font-medium text-ink hover:bg-ink/5 disabled:opacity-40"
+            >
+              Download all details
+            </button>
+          </div>
+          <p className="text-xs text-muted">
+            invoices.csv goes into the audit upload form with your other files and must be in one currency. A vendor
+            that is not found in the chosen dataset gets a temporary ID starting NEW-, which the audit reports as an
+            unknown vendor.
+          </p>
+
+          <div className="flex flex-wrap items-center gap-4 border-t border-ink/10 pt-4 text-sm">
             <label className="flex items-center gap-2">
               <input type="radio" checked={targetMode === "new"} onChange={() => setTargetMode("new")} />
               Create new dataset

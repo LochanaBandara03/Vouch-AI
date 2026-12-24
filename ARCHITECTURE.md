@@ -471,6 +471,7 @@ All endpoints except `/health` require `Authorization: Bearer <JWT>`.
 | GET | `/datasets` | any | List the organisation's datasets |
 | POST | `/datasets` | admin, auditor | Multipart upload: `name` plus six CSVs named after their tables. Loaded with `COPY` in one transaction. Unknown files such as `labels.csv` are ignored. |
 | POST | `/bills/confirm-clean` | admin, auditor | Confirm the listed `document_ids` that have no checks, no duplicate and no doubtful field. Returns `{confirmed}`. |
+| POST | `/bills/export` | admin, auditor | CSV download of confirmed `bill_ids`: `kind: "audit"` gives `invoices.csv` for the upload form (one currency only), `"full"` gives every extracted value, one row per line item. Optional `dataset_id` supplies vendor IDs; unknown vendors get a `NEW-` ID. |
 | POST | `/runs` | admin, auditor | Start an audit `{dataset_id, scope}`. Returns `202` and runs in the background. |
 | GET | `/runs` | any | List runs (latest 100) with `dataset_name` and `findings_count` |
 | GET | `/dashboard/audits` | any | Audits dashboard figures: runs this and last month, open findings, datasets, awaiting review, value flagged, findings by rule. Counts the latest run per dataset. |
