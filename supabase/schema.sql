@@ -23,9 +23,9 @@ create table profiles (
 );
 
 -- Every sign-up joins one demo organisation. The first user becomes admin, active.
--- Everyone else is active at once, with the role they picked in auth metadata
--- `requested_role` (auditor or reviewer, default auditor). 'admin' from metadata is ignored.
--- Keep in step with migrations/003_no_approval.sql.
+-- Everyone else waits, pending, for an admin to approve them, with the role they picked in auth
+-- metadata `requested_role` (auditor or reviewer, default auditor). 'admin' from metadata is ignored.
+-- Keep in step with migrations/011_require_approval.sql.
 create function handle_new_user() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare
@@ -43,9 +43,13 @@ begin
   requested := new.raw_user_meta_data ->> 'requested_role';
   chosen := case when requested = 'reviewer' then 'reviewer' else 'auditor' end::app_role;
 
-  -- The first account is admin. Everyone else gets the role they picked, active at once.
-  insert into profiles (id, org_id, email, role, status)
-  values (new.id, org, new.email, case when first_user then 'admin' else chosen end, 'active');
+  if first_user then
+    insert into profiles (id, org_id, email, role, status)
+    values (new.id, org, new.email, 'admin', 'active');
+  else
+    insert into profiles (id, org_id, email, role, status, requested_role)
+    values (new.id, org, new.email, chosen, 'pending', chosen);
+  end if;
   return new;
 end $$;
 
@@ -55,7 +59,7 @@ create trigger on_auth_user_created
 
 create function current_org() returns uuid
 language sql stable security definer set search_path = public as $$
-  select org_id from profiles where id = auth.uid()
+  select org_id from profiles where id = auth.uid() and status = 'active'
 $$;
 
 -- Datasets -----------------------------------------------------------------

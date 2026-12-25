@@ -84,7 +84,8 @@ To change the policy, edit the markdown file and run the ingest command again.
 | `auditor` | Upload datasets, start audits, view runs and findings |
 | `reviewer` | View runs, confirm or reject findings, resume runs |
 
-The first account to sign up becomes `admin`. Later accounts are `auditor`.
+The first account to sign up becomes `admin`. Later accounts choose `auditor` or `reviewer` and wait until an admin
+approves them on the Admin page.
 
 ## Quick start
 
@@ -92,9 +93,9 @@ Prerequisites: [uv](https://docs.astral.sh/uv/), Node.js 20+, and a Supabase pro
 
 **1. Supabase.** Create a project, then run [supabase/schema.sql](supabase/schema.sql) in the
 SQL editor. In Authentication, Providers, Email, turn off email confirmation for local demos.
-If the project was created before the compliance agent, also run the files in
-[supabase/migrations/](supabase/migrations/) that it lacks, in order. `004_policy_compliance.sql`
-adds the `policy_refs` column that stores citations.
+If the project already exists, instead run each file in [supabase/migrations/](supabase/migrations/)
+that it has not had yet, in order. `011_require_approval.sql` turns admin approval on, so every existing
+project needs it; accounts created before it stay active.
 
 **2. Backend.**
 
