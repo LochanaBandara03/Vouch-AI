@@ -10,6 +10,7 @@ from app.agents.llm import get_llm
 from app.api.routes import admin, bills, dashboard, datasets, findings, notifications, rules, runs, suppressions
 from app.core.config import get_settings
 from app.core.db import make_pool
+from app.services.runs import fail_interrupted
 from app.services.policy_index import PolicyIndex
 from app.services.store import PgStore
 from app.triage.gbm import preload as preload_boosters
@@ -23,6 +24,7 @@ async def lifespan(app: FastAPI):
     pool.open()
     checkpointer = PostgresSaver(pool)
     checkpointer.setup()
+    fail_interrupted(pool)
     app.state.pool = pool
     app.state.graph = build_graph(PgStore(pool), checkpointer, get_llm(settings.llm_model, settings.groq_api_key),
                                   embedder=Embedder(), index=PolicyIndex(settings.chroma_path),

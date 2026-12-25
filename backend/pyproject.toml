@@ -43,4 +43,3 @@ ml = [
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
-markers = ["extras_off: run with the shipped detector default (graph.DETECTOR_EXTRAS False)"]

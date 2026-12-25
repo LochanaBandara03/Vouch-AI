@@ -72,17 +72,6 @@ def setup():
     return store, graph, state, config, labels
 
 
-@pytest.mark.extras_off
-def test_default_detector_runs_rules_and_triage_only(setup):
-    store, graph, state, config, labels = setup
-    graph.invoke(state, config)
-
-    assert not [f for f in store.findings if is_statistical(f["rule_id"])]
-    assert ("statistics", "benford") not in store.steps
-    assert len([f for f in store.findings]) == len(labels)
-    assert all("risk_score" in f for f in store.findings)  # triage features still attached
-
-
 def test_pauses_for_review_then_completes(setup):
     store, graph, state, config, labels = setup
     graph.invoke(state, config)

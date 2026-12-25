@@ -143,6 +143,9 @@ function BillReviewDetail({ documentId }: { documentId: string }) {
   const { document: doc, bill, lines, extraction } = detail;
   const checks = bill?.checks ?? [];
   const hasBlocking = checks.some((c) => c.severity === "block");
+  // Confirm sends the saved bill, not the form, so unsaved corrections would be lost for good.
+  const unsaved = !!bill && EDITABLE_FIELDS.some(
+    (f) => (form[f.key] ?? "") !== String((bill as Record<string, unknown>)[f.key] ?? ""));
 
   return (
     <div className="space-y-6">
@@ -176,7 +179,8 @@ function BillReviewDetail({ documentId }: { documentId: string }) {
           </button>
           <button
             type="button"
-            disabled={busy || doc.status !== "needs_review"}
+            disabled={busy || doc.status !== "needs_review" || unsaved}
+            title={unsaved ? "Save your corrections first" : undefined}
             onClick={onConfirm}
             className="rounded-full bg-ink px-5 py-1.5 text-sm font-medium text-mist hover:bg-ink/85 disabled:opacity-40"
           >
@@ -185,6 +189,11 @@ function BillReviewDetail({ documentId }: { documentId: string }) {
         </div>
       </div>
 
+      {unsaved && doc.status === "needs_review" && (
+        <p role="status" className="rounded-xl bg-sage-soft p-3 text-sm text-ink">
+          Save your corrections before confirming.
+        </p>
+      )}
       {err && <p className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900">{err}</p>}
       {msg && <p className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">{msg}</p>}
 

@@ -14,6 +14,7 @@ from app.api.routes import findings as findings_route  # noqa: E402
 from app.core.db import get_pool  # noqa: E402
 from app.core.security import CurrentUser, get_any_user  # noqa: E402
 from app.main import app  # noqa: E402
+from app.services import runs as runs_svc  # noqa: E402
 from app.services import store as store_mod  # noqa: E402
 from app.triage.prior import reject_priors  # noqa: E402
 from app.triage.queue import QUEUE_ORDER_SQL  # noqa: E402
@@ -102,17 +103,27 @@ def test_single_review_sets_review_mode_single(client):
     assert r.status_code == 200
     sql, params = pool.calls[0]
     assert "review_mode = 'single'" in sql and "org_id = %s" in sql and "status = 'pending_review'" in sql
+    assert findings_route.RUN_AWAITING in sql
     assert params == ("rejected", user.id, None, fid, ORG)
 
 
 def test_review_all_sets_review_mode_bulk(client):
     pool = FakePool(rows=[{"run_id": uuid4()}])
     user = login(pool)
-    r = client.post("/findings/review-all", json={"decision": "rejected"})
+    fid = uuid4()
+    r = client.post("/findings/review-all", json={"decision": "rejected", "finding_ids": [str(fid)]})
     assert r.status_code == 200 and r.json()["reviewed"] == 1
     sql, params = pool.calls[0]
     assert "review_mode = 'bulk'" in sql and "org_id = %s" in sql and "status = 'pending_review'" in sql
-    assert params == ("rejected", user.id, None, ORG)
+    assert "id = any(%s)" in sql and findings_route.RUN_AWAITING in sql
+    assert params == ("rejected", user.id, None, ORG, [fid])
+
+
+def test_review_all_refuses_a_request_without_the_shown_ids(client):
+    pool = FakePool()
+    login(pool)
+    assert client.post("/findings/review-all", json={"decision": "approved"}).status_code == 422
+    assert pool.calls == []
 
 
 def test_review_queue_uses_queue_order_and_org_scope(client):
@@ -124,6 +135,7 @@ def test_review_queue_uses_queue_order_and_org_scope(client):
     assert sql.endswith("order by " + QUEUE_ORDER_SQL)
     assert QUEUE_ORDER_SQL.startswith("risk_score desc, case severity")
     assert "org_id = %s" in sql and "status = 'pending_review'" in sql and params == (ORG,)
+    assert findings_route.RUN_AWAITING in sql
 
 
 def test_bulk_and_unmarked_rows_do_not_feed_the_prior():
@@ -137,3 +149,11 @@ def test_bulk_and_unmarked_rows_do_not_feed_the_prior():
     table = reject_priors(got)
     assert table.org_labels == 1 and table.org_rejected == 0
     assert table.get("duplicate_payment", "exact").labels == 1
+
+
+def test_startup_fails_interrupted_runs_but_keeps_paused_ones():
+    pool = FakePool(rows=[{"id": uuid4()}])
+    assert runs_svc.fail_interrupted(pool) == 1
+    sql, (error, statuses) = pool.calls[0]
+    assert "status = 'failed'" in sql and "status = any(%s)" in sql and "restarted" in error
+    assert set(statuses) == {"queued", "planning", "detecting", "resuming", "reporting"}

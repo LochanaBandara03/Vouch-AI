@@ -42,7 +42,7 @@ function Queue() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
-  const [bulk, setBulk] = useState<{ decision: "approved" | "rejected"; count: number } | null>(null);
+  const [bulk, setBulk] = useState<{ decision: "approved" | "rejected"; ids: string[] } | null>(null);
 
   const load = useCallback(async () => {
     const [queue, s] = await Promise.all([api.reviewQueue(), api.reviewSummary()]);
@@ -69,12 +69,12 @@ function Queue() {
     } catch (e) { setError((e as Error).message); }
   }
 
-  async function decideAll(decision: "approved" | "rejected") {
+  async function decideAll(decision: "approved" | "rejected", ids: string[]) {
     setBulk(null);
     setError(null);
     setNotice(null);
     try {
-      const res = await api.reviewAll(decision);
+      const res = await api.reviewAll(decision, ids);
       setNotice(`${res.reviewed} finding${res.reviewed === 1 ? "" : "s"} ${decision === "approved" ? "confirmed" : "rejected"}.${res.runs_resumed ? " The audit resumed and the report is being written." : ""}`);
       await load();
     } catch (e) { setError((e as Error).message); }
@@ -87,18 +87,18 @@ function Queue() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-4xl">Review queue</h1>
         <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => setBulk({ decision: "approved", count: items?.length ?? 0 })} disabled={none}
+          <button type="button" onClick={() => setBulk({ decision: "approved", ids: items?.map((f) => f.id) ?? [] })} disabled={none}
             className="rounded-full bg-ink px-5 py-2 text-sm text-mist hover:bg-ink/85 disabled:opacity-40">Confirm all</button>
-          <button type="button" onClick={() => setBulk({ decision: "rejected", count: items?.length ?? 0 })} disabled={none}
+          <button type="button" onClick={() => setBulk({ decision: "rejected", ids: items?.map((f) => f.id) ?? [] })} disabled={none}
             className="rounded-full border border-ink/25 px-5 py-2 text-sm text-ink hover:bg-sage-soft disabled:opacity-40">Reject all</button>
         </div>
       </div>
       <ConfirmDialog
         open={bulk !== null}
         title={bulk?.decision === "approved" ? "Confirm all findings?" : "Reject all findings?"}
-        message={`This will ${bulk?.decision === "approved" ? "confirm" : "reject"} all ${bulk?.count ?? 0} pending findings.`}
+        message={`This will ${bulk?.decision === "approved" ? "confirm" : "reject"} the ${bulk?.ids.length ?? 0} pending findings shown in the queue.`}
         confirmLabel={bulk?.decision === "approved" ? "Confirm all" : "Reject all"}
-        onConfirm={() => { if (bulk) decideAll(bulk.decision); }}
+        onConfirm={() => { if (bulk) decideAll(bulk.decision, bulk.ids); }}
         onCancel={() => setBulk(null)}
       />
       {error && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900">{error}</p>}

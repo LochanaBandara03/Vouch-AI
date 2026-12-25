@@ -201,7 +201,7 @@ def test_duplicate_suppression_is_not_inserted_twice(client):
 def test_review_all_never_creates_suppressions(client):
     pool = FakePool(finding={"run_id": uuid4()})
     login(pool)
-    r = client.post("/findings/review-all", json={"decision": "rejected", "suppress_similar": True})
+    r = client.post("/findings/review-all", json={"decision": "rejected", "finding_ids": [], "suppress_similar": True})
     assert r.status_code == 200
     assert not any("suppressions" in sql for sql, _ in pool.calls)
 

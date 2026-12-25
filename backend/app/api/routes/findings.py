@@ -22,13 +22,23 @@ class Review(BaseModel):
     suppress_similar: bool = False  # honoured by /{id}/review only, and only for a rejection
 
 
+class BulkReview(Review):
+    finding_ids: list[UUID]  # exactly the findings the reviewer was shown
+
+
+# A finding can be queued and decided only once its run has paused for review. Deciding it earlier would
+# leave nothing pending when the graph pauses, and the run would never resume.
+RUN_AWAITING = ("exists (select 1 from audit_runs r where r.id = findings.run_id "
+                "and r.status = 'awaiting_review')")
+
+
 @router.get("/review-queue")
 def review_queue(user: CurrentUser = Depends(get_current_user), pool: ConnectionPool = Depends(get_pool)):
     order = MODEL_QUEUE_ORDER_SQL if risk_models.has_active_model(pool, user.org_id) else QUEUE_ORDER_SQL
     with pool.connection() as conn:
         return conn.execute(
             f"select {risk_models.FINDING_COLUMNS} from findings where org_id = %s and status = 'pending_review' "
-            f"order by {order}", (user.org_id,)).fetchall()
+            f"and {RUN_AWAITING} order by {order}", (user.org_id,)).fetchall()
 
 
 CHALLENGE_SQL = (
@@ -57,6 +67,7 @@ def review(finding_id: UUID, body: Review, background: BackgroundTasks, request:
         row = conn.execute(
             "update findings set status = %s, reviewed_by = %s, reviewed_at = now(), review_note = %s, "
             "review_mode = 'single' where id = %s and org_id = %s and status = 'pending_review' "
+            f"and {RUN_AWAITING} "
             "returning id, run_id, rule_id, evidence",
             (body.decision, user.id, body.note, finding_id, user.org_id)).fetchone()
     if row is None:
@@ -79,14 +90,15 @@ def review(finding_id: UUID, body: Review, background: BackgroundTasks, request:
 
 
 @router.post("/review-all")
-def review_all(body: Review, background: BackgroundTasks, request: Request,
+def review_all(body: BulkReview, background: BackgroundTasks, request: Request,
                user: CurrentUser = Depends(require_role("admin", "reviewer")),
                pool: ConnectionPool = Depends(get_pool)):
     with pool.connection() as conn:
         rows = conn.execute(
             "update findings set status = %s, reviewed_by = %s, reviewed_at = now(), review_note = %s, "
-            "review_mode = 'bulk' where org_id = %s and status = 'pending_review' returning run_id",
-            (body.decision, user.id, body.note, user.org_id)).fetchall()
+            "review_mode = 'bulk' where org_id = %s and status = 'pending_review' and id = any(%s) "
+            f"and {RUN_AWAITING} returning run_id",
+            (body.decision, user.id, body.note, user.org_id, body.finding_ids)).fetchall()
 
     run_ids = {row["run_id"] for row in rows}
     resumed = 0

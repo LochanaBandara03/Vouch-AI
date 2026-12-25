@@ -14,7 +14,7 @@ HEALTH_SQL = (
     "select f.rule_id, count(*) as flagged, "
     "count(*) filter (where f.status = 'approved' and f.review_mode is distinct from 'bulk') as confirmed, "
     "count(*) filter (where f.status = 'rejected' and f.review_mode is distinct from 'bulk') as rejected, "
-    "count(*) filter (where f.status = 'pending_review') as pending, "
+    "count(*) filter (where f.status = 'pending_review' and r.status = 'awaiting_review') as pending, "
     "count(*) filter (where f.status = 'suppressed') as suppressed, "
     "count(*) filter (where f.status in ('approved', 'rejected') and f.review_mode = 'bulk') as excluded_bulk "
     "from findings f join audit_runs r on r.id = f.run_id "

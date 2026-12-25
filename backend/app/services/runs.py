@@ -8,7 +8,7 @@ from psycopg_pool import ConnectionPool
 
 from app.core.security import CurrentUser
 from app.services import notifications
-from app.services.lifecycle import sources_for
+from app.services.lifecycle import ACTIVE, sources_for
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +42,20 @@ def mark_failed(pool: ConnectionPool, run_id, error: str) -> None:
             "update audit_runs set status = 'failed', error = %s, updated_at = now() "
             "where id = %s and status = any(%s)",
             (error, run_id, sources_for("failed")))
+
+
+def fail_interrupted(pool: ConnectionPool) -> int:
+    """Audits run inside the API process, so a run still active at startup has lost its task and would
+    stay that way forever. Mark it failed. Paused (awaiting_review) runs are kept: they are checkpointed.
+    Assumes one API process per database."""
+    with pool.connection() as conn:
+        rows = conn.execute(
+            "update audit_runs set status = 'failed', error = %s, updated_at = now() "
+            "where status = any(%s) returning id",
+            ("The server restarted while this audit was running. Start it again.", sorted(ACTIVE))).fetchall()
+    if rows:
+        log.warning("Marked %d interrupted run(s) as failed", len(rows))
+    return len(rows)
 
 
 def initial_state(run: dict) -> dict:
