@@ -10,7 +10,6 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from app.services import risk_models, suppressions
-from app.services.evidence import PgEvidenceSource
 from app.services.lifecycle import IllegalTransition, sources_for
 from app.services.tables import TABLES
 
@@ -72,11 +71,9 @@ class Store(Protocol):
     # def active_risk_model(self, org_id: str) -> dict | None: ...
     # Optional: a store without it (a test fake) means no reviewer prior. See graph.attach_prior.
     # def reviewed_labels(self, org_id: str) -> list[dict]: ...
-    # Optional, all three: a store without the first two skips the challenge stage (graph.challenge).
-    # Without evidence_source the stage reads load_frames through services.evidence.FrameEvidenceSource.
+    # Optional, both: a store without them skips the challenge stage (graph.challenge).
     # def challenge_candidates(self, run_id: str, org_id: str) -> list[dict]: ...
     # def save_challenges(self, run_id: str, org_id: str, rows: list[dict]) -> None: ...
-    # def evidence_source(self, dataset_id: str, org_id: str) -> EvidenceSource: ...
 
 
 class PgStore:
@@ -185,9 +182,6 @@ class PgStore:
         """The run's pending_review findings, highest risk first, for the challenge stage. Read only."""
         with self.pool.connection() as conn:
             return conn.execute(CHALLENGE_CANDIDATES_SQL, (run_id, org_id)).fetchall()
-
-    def evidence_source(self, dataset_id, org_id):
-        return PgEvidenceSource(self.pool, org_id, dataset_id)
 
     def save_challenges(self, run_id, org_id, rows):
         """Advisory rows only; findings are not touched. The insert selects the finding by id, run and org,

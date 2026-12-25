@@ -3,6 +3,7 @@ import io
 import json
 import uuid
 
+import psycopg
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
@@ -44,6 +45,16 @@ def _parse(table: str, raw: bytes) -> list[list]:
     return [[(row.get(c) or None) for c in columns] for row in records]
 
 
+MAX_CSV_MB = 20
+
+
+def _read(table: str, upload: UploadFile) -> list[list]:
+    raw = upload.file.read(MAX_CSV_MB * 1024 * 1024 + 1)
+    if len(raw) > MAX_CSV_MB * 1024 * 1024:
+        raise HTTPException(422, f"{table}.csv exceeds the {MAX_CSV_MB} MB limit")
+    return _parse(table, raw)
+
+
 MAX_BILLS = 900  # a multipart form takes 1000 fields, and each id is one
 
 
@@ -73,7 +84,7 @@ def _bill_rows(conn, org_id: str, bill_ids: list[uuid.UUID], parsed: dict[str, l
 
 
 @router.post("/datasets/preview-invoices")
-async def preview_invoices(
+def preview_invoices(
     vendors: UploadFile = File(...),
     invoices: UploadFile | None = File(None),
     bill_ids: list[uuid.UUID] = Form(...),
@@ -82,9 +93,9 @@ async def preview_invoices(
     pool: ConnectionPool = Depends(get_pool),
 ):
     """What an upload would do with these confirmed invoices. Writes nothing."""
-    parsed = {"vendors": _parse("vendors", await vendors.read())}
+    parsed = {"vendors": _read("vendors", vendors)}
     if invoices is not None:
-        parsed["invoices"] = _parse("invoices", await invoices.read())
+        parsed["invoices"] = _read("invoices", invoices)
     with pool.connection() as conn:
         bills, _, preview, warnings = _bill_rows(conn, user.org_id, bill_ids, parsed, vendor_overrides)
     return {"invoices": preview, "warnings": warnings, "currency": bills[0].get("currency"),
@@ -94,7 +105,7 @@ async def preview_invoices(
 
 
 @router.post("/datasets", status_code=201)
-async def upload_dataset(
+def upload_dataset(
     name: str = Form(...),
     employees: UploadFile = File(...),
     vendors: UploadFile = File(...),
@@ -113,26 +124,30 @@ async def upload_dataset(
              "audit_logs": audit_logs}
     if invoices is None and not bill_ids:
         raise HTTPException(422, "Provide invoices.csv, confirmed invoices, or both")
-    parsed = {t: _parse(t, await f.read()) for t, f in files.items() if f is not None}
+    parsed = {t: _read(t, f) for t, f in files.items() if f is not None}
     warnings: list[dict] = []
 
     # One transaction: a bad file leaves nothing behind.
-    with pool.connection() as conn, conn.transaction():
-        preview = []
-        if bill_ids:
-            _, rows, preview, warnings = _bill_rows(conn, user.org_id, bill_ids, parsed, vendor_overrides)
-            parsed["invoices"] = [*parsed.get("invoices", []), *rows]
-        dataset_id = conn.execute(
-            "insert into datasets (org_id, name, row_counts, created_by) values (%s, %s, %s, %s) returning id",
-            (user.org_id, name, "{}", user.id)).fetchone()["id"]
-        for table, rows in parsed.items():
-            cols = ", ".join(["dataset_id", "org_id", *TABLES[table]])
-            with conn.cursor().copy(f"copy {table} ({cols}) from stdin") as copy:
-                for row in rows:
-                    copy.write_row([dataset_id, user.org_id, *row])
-        for entry in (e for e in preview if not e["skipped"]):
-            record_promotion(conn, user.org_id, entry["bill_id"], dataset_id, entry["vendor_id"],
-                             entry["po_id"], entry["invoice_id"])
-        counts = {t: len(r) for t, r in parsed.items()}
-        conn.execute("update datasets set row_counts = %s where id = %s", (Jsonb(counts), dataset_id))
+    try:
+        with pool.connection() as conn, conn.transaction():
+            preview = []
+            if bill_ids:
+                _, rows, preview, warnings = _bill_rows(conn, user.org_id, bill_ids, parsed, vendor_overrides)
+                parsed["invoices"] = [*parsed.get("invoices", []), *rows]
+            dataset_id = conn.execute(
+                "insert into datasets (org_id, name, row_counts, created_by) values (%s, %s, %s, %s) returning id",
+                (user.org_id, name, "{}", user.id)).fetchone()["id"]
+            for table, rows in parsed.items():
+                cols = ", ".join(["dataset_id", "org_id", *TABLES[table]])
+                with conn.cursor().copy(f"copy {table} ({cols}) from stdin") as copy:
+                    for row in rows:
+                        copy.write_row([dataset_id, user.org_id, *row])
+            for entry in (e for e in preview if not e["skipped"]):
+                record_promotion(conn, user.org_id, entry["bill_id"], dataset_id, entry["vendor_id"],
+                                 entry["po_id"], entry["invoice_id"])
+            counts = {t: len(r) for t, r in parsed.items()}
+            conn.execute("update datasets set row_counts = %s where id = %s", (Jsonb(counts), dataset_id))
+    except (psycopg.DataError, psycopg.IntegrityError) as exc:  # a value or a repeated id COPY refuses
+        where = f" ({exc.diag.context})" if exc.diag.context else ""
+        raise HTTPException(422, f"The data could not be loaded: {exc.diag.message_primary or exc}{where}")
     return {"id": dataset_id, "name": name, "row_counts": counts, "warnings": warnings}

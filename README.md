@@ -52,13 +52,20 @@ planner -> detector -> compliance -> request_review -> review_gate (pause) -> re
 
 | Rule | Logic | Severity |
 |---|---|---|
-| `duplicate_payment` | Same vendor and amount within 7 days | high |
+| `duplicate_payment` | Same vendor and amount within 7 days, one invoice paid twice, or re-keyed under a varied number | high |
 | `segregation_of_duties` | Creator and approver are the same person | high |
 | `approval_limit_breach` | Amount above the approver's limit | high |
 | `ghost_vendor` | Payment to a vendor with no purchase orders | high |
 | `invoice_po_mismatch` | Invoice more than 5% away from its PO | medium |
 | `unrecorded_payment` | Payment with no journal entry | medium |
 | `off_hours_posting` | Journal posted at a weekend or 22:00 to 04:59 | low |
+| `split_payment` | Payments within 7 days that each fit the approver's limit but together exceed it | high |
+| `round_amount` | Whole-thousand payment of 5,000 or more that is not a recurring charge | low |
+| `bank_change_before_payment` | Payment within 3 days after the vendor's bank details changed | high |
+| `approval_log_mismatch` | Approval missing from the system log or logged under someone else | medium |
+| `approval_after_payment` | Approval logged after the payment was made | medium |
+| `employee_vendor_match` | Paid vendor whose bank account is also an employee's | high |
+| `payment_outlier` | Statistical outlier (Isolation Forest, confidence below 1.0, needs 300 payments) | medium |
 
 High-severity findings require review. To add a rule, see
 [the ai-engineer skill](.claude/skills/ai-engineer/SKILL.md).
@@ -189,11 +196,12 @@ anomalies. The last two files are the answer key and are never uploaded.
 | `invoices.csv` | 822 | Invoices linked to a PO and a vendor | The billed amount. Invoices more than 5% away from the PO are flagged. |
 | `payments.csv` | 853 | Payments linked to an invoice, with `created_by` and `approved_by` | The core table. It drives `duplicate_payment` (same vendor and amount within 7 days), `segregation_of_duties` (creator equals approver), `approval_limit_breach` and `ghost_vendor`. |
 | `journal_entries.csv` | 847 | Ledger lines for each payment, with `posted_at` and `posted_by` | Whether a payment reached the books. `unrecorded_payment` flags a payment with no entry. `off_hours_posting` checks posting time. There are 6 fewer rows than payments, which are the planted unrecorded payments. |
-| `audit_logs.csv` | 1,736 | The system activity log: who did what, when, on which record | Reconciliation against the records. In the current output it holds only `login`, `payment_create` and `payment_approve`. No rule reads it yet. It is meant for the three log-based rules that are not built (`approval_log_mismatch`, `bank_change_before_payment`, `approval_after_payment`). |
+| `audit_logs.csv` | 1,736 | The system activity log: who did what, when, on which record | Reconciliation against the records. `approval_log_mismatch`, `bank_change_before_payment` and `approval_after_payment` read it. |
 | `labels.csv` | 51 | Planted anomalies: rule, record ID, note | The answer key. `evaluate.py` uses it to compute precision and recall per rule. The upload endpoint ignores it. |
 | `negatives.csv` | 120 | Legitimate records that look suspicious, marked `expected = clean` | Where the rules must not fire. `evaluate.py --hard` uses it to show how each rule handles look-alikes. |
 
-`labels.csv` in `out` plants these cases:
+`labels.csv` in `out` plants these cases (the table shows the first seven rules; see
+[DATASET.md](DATASET.md) for the rest):
 
 | Rule | Labels | Planted case |
 |---|---|---|
@@ -285,24 +293,30 @@ frontend/lib/              Supabase client, typed API client
 
 ## Known limitations
 
-- Background tasks run inside the API process. A crash mid-run leaves the run in its last status.
+- Audits run inside the API process, one process per database. A restart marks an unfinished run as
+  failed; start it again.
 - Each run loads the whole dataset into pandas, which suits up to hundreds of thousands of rows.
 - All sign-ups join one demo organisation. Multi-organisation onboarding is not built.
-- Rejected findings do not yet feed back into rule thresholds.
+- Bulk bill confirmation and dataset promotion write one row at a time, so large batches are slow.
+- Each page remounts the app frame, so moving between pages briefly shows a loading state, and the
+  run page fetches some data twice.
+- A rejected file in a multi-file bill upload can leave earlier files stuck as `uploaded`; a restart
+  during extraction leaves a bill `extracting`.
+- A file name with non-Latin characters breaks that bill's file view.
+- Several list screens do not tell "still loading" from "nothing here", and two controls on the
+  Bills page are hard to use with a keyboard or screen reader.
+- Rejected findings do not change rule thresholds. Suppressions cover `round_amount` and
+  repeat-order `duplicate_payment` only.
 - The policy index lives on the machine that ran the ingest. Each machine needs its own ingest.
 - The report text does not yet mention the cited clauses.
-- The generator plants the seven architecture anomalies and hard negatives for them. The five
-  extra rules in [DATASET.md](DATASET.md) have no rule code yet, so they are not generated.
 
 ## Roadmap
 
-1. Harder synthetic data with near-misses, so precision and recall mean something.
-2. Reporter cites the policy clauses in the executive summary.
-3. Compliance evaluation: check whether the cited clause matches a labelled one.
-4. Statistical detection (Benford's law, Isolation Forest) with confidence below 1.0.
-5. Evaluation chapter: per-rule precision and recall, reviewer agreement, latency, LLM versus no-LLM planner.
-6. PDF report export with evidence.
-7. Worker queue with retries and stuck-run recovery.
+1. Reporter cites the policy clauses in the executive summary.
+2. Compliance evaluation: check whether the cited clause matches a labelled one.
+3. Evaluation chapter: per-rule precision and recall, reviewer agreement, latency, LLM versus no-LLM planner.
+4. PDF report export with evidence.
+5. Worker queue with retries.
 
 ## Working on this repo with Claude Code
 
