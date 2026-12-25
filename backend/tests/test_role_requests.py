@@ -8,7 +8,7 @@ os.environ.setdefault("SUPABASE_URL", "https://x.supabase.co")
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app.core.db import get_pool  # noqa: E402
+from app.core.db import CHECKPOINT_TABLES, get_pool, lock_checkpoint_tables  # noqa: E402
 from app.core.security import PENDING_DETAIL, CurrentUser, get_any_user  # noqa: E402
 from app.main import app  # noqa: E402
 
@@ -108,3 +108,23 @@ def test_approve_other_org_is_404(client):
     login_as(make_user(role="admin"), pool)
     assert client.post(f"/admin/users/{target}/approve").status_code == 404
     assert pool.profiles[target]["status"] == "pending"
+
+
+def test_startup_locks_the_checkpoint_tables():
+    ran = []
+
+    class Pool:
+        def connection(self):
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, sql):
+            ran.append(sql)
+
+    lock_checkpoint_tables(Pool())
+    assert ran == [f"alter table if exists {t} enable row level security" for t in CHECKPOINT_TABLES]

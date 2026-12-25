@@ -150,7 +150,12 @@ returns `403 "Your account is waiting for admin approval"`. The gate lives in
 one place, `get_current_user` in `core/security.py`; `/me` uses `get_any_user`
 instead. An admin cannot remove their own admin role.
 
-Migration for existing projects: `supabase/migrations/002_role_requests.sql`.
+The database enforces it too: `current_org()`, behind every organisation read policy, returns
+nothing for a pending account. The LangGraph checkpoint tables have row level security with no
+policy, set at startup (`core/db.lock_checkpoint_tables`).
+
+Migrations for existing projects: `002_role_requests.sql`, then `011_require_approval.sql`, which
+also undoes `003_no_approval.sql`.
 
 ### 5.3 Organisation scoping and RLS
 
