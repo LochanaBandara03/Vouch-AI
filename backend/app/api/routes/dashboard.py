@@ -38,7 +38,8 @@ def audits_summary(user: CurrentUser = Depends(get_current_user), pool: Connecti
             (org, counted, org)).fetchall()
         datasets = conn.execute(f"select count(*) as n from ({LATEST_RUNS}) latest", (org, counted)).fetchone()["n"]
         pending = conn.execute(
-            "select count(*) as n from findings where org_id = %s and status = 'pending_review'",
+            "select count(*) as n from findings f join audit_runs r on r.id = f.run_id "
+            "where f.org_id = %s and f.status = 'pending_review' and r.status = 'awaiting_review'",
             (org,)).fetchone()["n"]
 
     by_rule = sorted(
@@ -59,8 +60,9 @@ def audits_summary(user: CurrentUser = Depends(get_current_user), pool: Connecti
 def review_summary(user: CurrentUser = Depends(get_current_user), pool: ConnectionPool = Depends(get_pool)):
     with pool.connection() as conn:
         f = conn.execute(
-            "select count(*) filter (where f.status = 'pending_review') as pending, "
-            "coalesce(extract(epoch from now() - min(r.created_at) filter (where f.status = 'pending_review')) / 86400, 0) "
+            "select count(*) filter (where f.status = 'pending_review' and r.status = 'awaiting_review') as pending, "
+            "coalesce(extract(epoch from now() - min(r.created_at) filter "
+            "(where f.status = 'pending_review' and r.status = 'awaiting_review')) / 86400, 0) "
             "as oldest_days, "
             "count(*) filter (where f.status = 'approved' and f.reviewed_at >= now() - interval '7 days') as confirmed, "
             "count(*) filter (where f.status = 'rejected' and f.reviewed_at >= now() - interval '7 days') as rejected "

@@ -205,8 +205,8 @@ export const api = {
     }
   },
   ruleHealth: (days = 30) => request<RuleHealth>(`/rules/health?days=${days}`),
-  reviewAll: (decision: "approved" | "rejected") =>
-    request<{ reviewed: number; runs_resumed: number }>("/findings/review-all", json("POST", { decision, note: null })),
+  reviewAll: (decision: "approved" | "rejected", finding_ids: string[]) =>
+    request<{ reviewed: number; runs_resumed: number }>("/findings/review-all", json("POST", { decision, note: null, finding_ids })),
   users: () => request<User[]>("/admin/users"),
   approve: (id: string) => request<User>(`/admin/users/${id}/approve`, { method: "POST" }),
   setRole: (id: string, role: Role) => request<User>(`/admin/users/${id}`, json("PATCH", { role })),

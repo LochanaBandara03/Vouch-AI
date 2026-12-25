@@ -434,6 +434,11 @@ Only the request that gets a row back resumes the graph. `POST
 /runs/{id}/resume` uses the same guard and returns `409` while findings are
 still pending.
 
+Findings are saved before the run pauses, so both review routes accept a finding
+only when its run is `awaiting_review`. Audits run inside the API process, so at
+startup every run still active is marked `failed`; paused runs are kept. This
+assumes one API process per database.
+
 ### 8.4 Run status lifecycle
 
 ```mermaid
@@ -479,9 +484,9 @@ All endpoints except `/health` require `Authorization: Bearer <JWT>`.
 | GET | `/runs/{id}` | any | Run with its agent steps |
 | GET | `/runs/{id}/findings?status=` | any | Findings ordered by severity |
 | POST | `/runs/{id}/resume` | admin, reviewer | Manual resume; `409` if findings are still pending |
-| GET | `/findings/review-queue` | any | All `pending_review` findings in the organisation, ordered by `risk_score` desc, then severity, run, record, rule, or by the active model first (7.5). Rows carry `risk_score` and `risk_reasons`. |
+| GET | `/findings/review-queue` | any | `pending_review` findings of runs that are `awaiting_review`, ordered by `risk_score` desc, then severity, run, record, rule, or by the active model first (7.5). Rows carry `risk_score` and `risk_reasons`. |
 | POST | `/findings/{id}/review` | admin, reviewer | `{decision: approved or rejected, note, suppress_similar?: bool}`. Reviewing the last pending finding resumes the run automatically. Returns `{id, status, run_resumed, suppression_created, suppression_id?, suppression_reason?}`; a suppression is made only for a rejection of a supported rule (7.6), otherwise `suppression_created` is false with a reason when one was asked for. |
-| POST | `/findings/review-all` | admin, reviewer | Bulk decision on every pending finding in the organisation (`review_mode` bulk). Ignores `suppress_similar`. |
+| POST | `/findings/review-all` | admin, reviewer | Bulk decision on the findings listed in `finding_ids`, the ones the reviewer was shown (`review_mode` bulk). Ignores `suppress_similar`. |
 | GET | `/suppressions` | admin, reviewer | The organisation's suppressions, newest first: `id, rule_id, match, reason, created_by, created_by_email, created_at, suppressed_count`. |
 | DELETE | `/suppressions/{id}` | admin | Remove a suppression. `204`, or `404` if not in the organisation. Findings already suppressed are unchanged. |
 | GET | `/rules/health?days=30` | any | `{days, excluded_bulk, note, rules: [{rule_id, description, severity, flagged, confirmed, rejected, pending, suppressed, excluded_bulk, precision}]}`, sorted by rejected. `precision` is null with no decisions. Every catalogue rule appears. `days` 1 to 365. |

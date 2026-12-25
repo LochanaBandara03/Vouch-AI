@@ -25,11 +25,6 @@ from app.triage.reasons import reasons
 from app.triage.score import score_findings
 
 
-# Off for speed: the detector runs the deterministic rules and the trained triage model only. True also runs
-# the payment_outlier rule (Isolation Forest), the Benford test, reviewer suppressions and the reviewer prior.
-DETECTOR_EXTRAS = False
-
-
 def population_tests(frames) -> dict:
     """The Benford population test (rules/statistical.py). A population result, never a finding. Any error
     gives status 'failed' and never stops the audit."""
@@ -175,8 +170,6 @@ def build_graph(store: Store, checkpointer, llm=None, embedder=None, index=None,
         # One step per rule, so the run page can show live progress. Statistical rules run last and drop
         # payments a deterministic rule of this run already flagged.
         for rule_id in ordered_checks(state["checks"]):
-            if is_statistical(rule_id) and not DETECTOR_EXTRAS:
-                continue
             found = run_rules(frames, [rule_id])
             detail = {"rule_id": rule_id, "findings": len(found)}
             if is_statistical(rule_id):
@@ -187,23 +180,19 @@ def build_graph(store: Store, checkpointer, llm=None, embedder=None, index=None,
             store.add_step(run_id, org_id, "detector", "rule", detail)
             findings.extend(found)
         lap("rules")
-        population = None
-        if DETECTOR_EXTRAS:
-            population = population_tests(frames)
-            store.add_step(run_id, org_id, "statistics", "benford", population)
-            lap("benford")
+        population = population_tests(frames)
+        store.add_step(run_id, org_id, "statistics", "benford", population)
+        lap("benford")
         for f in findings:
             f["explanation"] = explain(f)
         triage = attach_triage(findings, frames)
         lap("triage")
         ranking = attach_model_scores(findings, store, org_id)
         lap("model_scores")
-        suppression = prior = "off"
-        if DETECTOR_EXTRAS:
-            suppression = attach_suppressions(findings, frames, store, org_id)
-            lap("suppressions")
-            prior = attach_prior(findings, store, org_id)  # after suppressions, so suppressed reasons stay as they are
-            lap("prior")
+        suppression = attach_suppressions(findings, frames, store, org_id)
+        lap("suppressions")
+        prior = attach_prior(findings, store, org_id)  # after suppressions, so suppressed reasons stay as they are
+        lap("prior")
         store.save_findings(run_id, org_id, findings)
         lap("save")
         review = sum(f["requires_review"] for f in findings)

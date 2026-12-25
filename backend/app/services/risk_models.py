@@ -90,7 +90,8 @@ def activate(pool: ConnectionPool, org_id, model_id, user_id) -> dict | None:
             "update risk_models set is_active = true, activated_at = now(), activated_by = %s "
             f"where id = %s and org_id = %s returning {SUMMARY_COLUMNS}", (user_id, model_id, org_id)).fetchone()
         pending = conn.execute(
-            "select id, triage_features, risk_reasons from findings where org_id = %s and status = 'pending_review'",
+            "select id, triage_features, risk_reasons from findings where org_id = %s and status = 'pending_review' "
+            "and exists (select 1 from audit_runs r where r.id = findings.run_id and r.status = 'awaiting_review')",
             (org_id,)).fetchall()
         updates = []
         for f in pending:

@@ -272,6 +272,6 @@ def test_every_resume_route_goes_through_resume_if_ready(client, monkeypatch):
     pool = ScriptedPool({"update findings": [{"id": uuid4(), "run_id": RUN, "rule_id": "r", "evidence": {}}]})
     login(pool, role="reviewer")
     assert client.post(f"/findings/{uuid4()}/review", json={"decision": "approved"}).json()["run_resumed"] is True
-    assert client.post("/findings/review-all", json={"decision": "approved"}).json()["runs_resumed"] == 1
+    assert client.post("/findings/review-all", json={"decision": "approved", "finding_ids": []}).json()["runs_resumed"] == 1
     assert client.post(f"/runs/{other}/resume").status_code == 202
     assert seen == [RUN, RUN, other]
