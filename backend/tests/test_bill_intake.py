@@ -1,15 +1,17 @@
 """Tests for adding confirmed invoices to an audit upload."""
 from __future__ import annotations
 
-import asyncio
 import io
 from contextlib import nullcontext
 from decimal import Decimal
 from types import SimpleNamespace
 
+import psycopg
+import pandas as pd
 import pytest
 from fastapi import HTTPException, UploadFile
 
+from app.services.evidence import FrameEvidenceSource  # noqa: E402
 from app.api.routes import datasets
 from app.api.routes.datasets import _overrides, _parse
 from app.bills.intake import add_confirmed_invoices
@@ -134,7 +136,46 @@ def test_the_preview_lists_the_vendors_to_pick_from(monkeypatch):
             return nullcontext()
 
     upload = UploadFile(io.BytesIO(b"vendor_id,name,country,bank_account,created_at\nV001,Acme Supplies Ltd,,,\n"))
-    out = asyncio.run(datasets.preview_invoices(
+    out = datasets.preview_invoices(
         vendors=upload, invoices=None, bill_ids=[bill()["id"]], vendor_overrides="{}",
-        user=SimpleNamespace(org_id="o1"), pool=Pool()))
+        user=SimpleNamespace(org_id="o1"), pool=Pool())
     assert out["vendors"] == [{"vendor_id": "V001", "name": "Acme Supplies Ltd"}]
+
+
+def test_an_oversized_csv_is_a_422(monkeypatch):
+    monkeypatch.setattr(datasets, "MAX_CSV_MB", 0)
+    with pytest.raises(HTTPException) as err:
+        datasets._read("vendors", UploadFile(io.BytesIO(b"x")))
+    assert err.value.status_code == 422 and "limit" in err.value.detail
+
+
+def test_a_value_the_database_refuses_is_a_422():
+    class Pool:
+        def connection(self):
+            return self
+
+        def transaction(self):
+            return nullcontext()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, *args):
+            raise psycopg.errors.InvalidTextRepresentation("invalid input syntax for type numeric")
+
+    def csv_for(table):
+        return UploadFile(io.BytesIO((",".join(datasets.TABLES[table]) + "\n").encode()))
+
+    files = {t: csv_for(t) for t in datasets.TABLES}
+    with pytest.raises(HTTPException) as err:
+        datasets.upload_dataset(name="d", bill_ids=[], vendor_overrides="{}",
+                                user=SimpleNamespace(org_id="o1", id="u1"), pool=Pool(), **files)
+    assert err.value.status_code == 422 and "could not be loaded" in err.value.detail
+
+
+def test_a_blank_date_reads_as_none_in_evidence():
+    frames = {"vendors": pd.DataFrame({"vendor_id": ["V1"], "created_at": pd.to_datetime([None])})}
+    assert FrameEvidenceSource(frames, "o", "d").rows("vendors", "vendor_id", ["V1"])[0]["created_at"] is None

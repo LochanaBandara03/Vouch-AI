@@ -68,7 +68,7 @@ class ExportBillsBody(BaseModel):
 
 
 @router.post("", status_code=202)
-async def upload_bills(
+def upload_bills(
     background_tasks: BackgroundTasks,
     files: list[UploadFile] = File(...),
     user: CurrentUser = Depends(require_role("admin", "auditor")),
@@ -84,7 +84,7 @@ async def upload_bills(
     results = []
 
     for f in files:
-        raw = await f.read()
+        raw = f.file.read()
         if not raw:
             raise HTTPException(422, f"{f.filename or 'file'} is empty")
         if len(raw) > max_bytes:
@@ -111,12 +111,22 @@ async def upload_bills(
 
             doc_id = str(uuid.uuid4())
             rel_path = store.save(user.org_id, doc_id, MIME_EXT[mime], raw)
-            conn.execute(
+            inserted = conn.execute(
                 """insert into bill_documents
                    (id, org_id, file_path, file_name, mime_type, size_bytes, sha256, status, created_by)
-                   values (%s, %s, %s, %s, %s, %s, %s, 'uploaded', %s)""",
+                   values (%s, %s, %s, %s, %s, %s, %s, 'uploaded', %s)
+                   on conflict (org_id, sha256) do nothing returning id""",
                 (doc_id, user.org_id, rel_path, f.filename or f"bill.{MIME_EXT[mime]}", mime, len(raw), digest, user.id),
-            )
+            ).fetchone()
+            if inserted is None:  # the same file arrived in another request since the check above
+                store.delete(rel_path)
+                existing = conn.execute(
+                    "select id, file_name, status from bill_documents where org_id = %s and sha256 = %s",
+                    (user.org_id, digest),
+                ).fetchone()
+                results.append({"id": str(existing["id"]), "file_name": existing["file_name"],
+                                "status": existing["status"], "duplicate": True})
+                continue
 
         background_tasks.add_task(
             extract_document,

@@ -228,9 +228,8 @@ def build_graph(store: Store, checkpointer, llm=None, embedder=None, index=None,
             return {}
         try:
             findings = candidates(run_id, org_id)
-            make = getattr(store, "evidence_source", None)
-            source = (make(state["dataset_id"], org_id) if make is not None
-                      else FrameEvidenceSource(store.load_frames(state["dataset_id"], org_id), org_id, state["dataset_id"]))
+            # One load, then every lookup is in memory: a query per lookup took minutes on a long queue.
+            source = FrameEvidenceSource(store.load_frames(state["dataset_id"], org_id), org_id, state["dataset_id"])
             rows, stats = run_challenges(findings, source, llm, challenge_max_llm)
             save(run_id, org_id, rows)
         except Exception as exc:  # noqa: BLE001  advisory only: never block the review

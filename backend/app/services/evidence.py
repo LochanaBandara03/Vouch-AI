@@ -1,9 +1,8 @@
 """Read-only, org-scoped record lookups for the investigator agent (agents/investigator.py).
 
-A source is bound to one (org_id, dataset_id) when it is made, and every lookup is filtered on both.
-It can only read: PgEvidenceSource runs each query inside a read-only transaction, and neither
-source has a method that writes. Tables and columns are checked against services/tables.py, so a
-lookup can never name an arbitrary table or column.
+A source is bound to one (org_id, dataset_id) and searches the frames loaded for them, which
+Store.load_frames filters on both. It has no method that writes. Tables and columns are checked
+against services/tables.py, so a lookup can never name an arbitrary table or column.
 """
 from __future__ import annotations
 
@@ -13,8 +12,6 @@ from decimal import Decimal
 from typing import Protocol
 
 import pandas as pd
-from psycopg_pool import ConnectionPool
-
 from app.services.tables import TABLES
 
 MAX_ROWS = 500
@@ -41,7 +38,7 @@ def _check(table: str, column: str) -> list[str]:
 
 def _clean(value):
     """Plain Python values: Decimal and numpy numbers to float, pandas timestamps to datetime, NaN to None."""
-    if value is None:
+    if value is None or value is pd.NaT:  # NaT passes the datetime check below
         return None
     if isinstance(value, pd.Timestamp):
         return None if pd.isna(value) else value.to_pydatetime()
@@ -61,8 +58,8 @@ def _row(row: dict) -> dict:
 
 
 class FrameEvidenceSource:
-    """The same lookups over in-memory frames, for tests, evaluation, and stores without SQL. The frames
-    must already be the ones for (org_id, dataset_id), as Store.load_frames returns them."""
+    """Lookups over in-memory frames. They must already be the ones for (org_id, dataset_id), as
+    Store.load_frames returns them."""
 
     def __init__(self, frames: dict[str, pd.DataFrame], org_id: str, dataset_id: str):
         self.frames, self.org_id, self.dataset_id = frames, str(org_id), str(dataset_id)
@@ -85,34 +82,3 @@ class FrameEvidenceSource:
         hit = df[df["entity_id"].astype(str).isin([str(e) for e in entity_ids])
                  & (df["ts"] >= pd.Timestamp(start)) & (df["ts"] <= pd.Timestamp(end))]
         return [_row(r) for r in hit.sort_values("ts", kind="stable").head(limit).to_dict("records")]
-
-
-class PgEvidenceSource:
-    """Lookups against Postgres. Every statement filters on dataset_id and org_id and runs in a read-only
-    transaction, so a bug here can read too little but never write."""
-
-    def __init__(self, pool: ConnectionPool, org_id: str, dataset_id: str):
-        self.pool, self.org_id, self.dataset_id = pool, str(org_id), str(dataset_id)
-
-    def _select(self, sql: str, params: tuple) -> list[dict]:
-        with self.pool.connection() as conn, conn.transaction():
-            conn.execute("set transaction read only")
-            return [_row(r) for r in conn.execute(sql, params).fetchall()]
-
-    def rows(self, table, column, values, limit=MAX_ROWS):
-        columns = _check(table, column)
-        if not values:
-            return []
-        order = _ORDER.get(table, column)
-        return self._select(
-            f"select {', '.join(columns)} from {table} where dataset_id = %s and org_id = %s "
-            f"and {column} = any(%s) order by {order} limit %s",
-            (self.dataset_id, self.org_id, [str(v) for v in values], int(limit)))
-
-    def logs_near(self, entity_ids, start, end, limit=50):
-        if not entity_ids:
-            return []
-        return self._select(
-            f"select {', '.join(TABLES['audit_logs'])} from audit_logs where dataset_id = %s and org_id = %s "
-            "and entity_id = any(%s) and ts between %s and %s order by ts limit %s",
-            (self.dataset_id, self.org_id, [str(e) for e in entity_ids], start, end, int(limit)))

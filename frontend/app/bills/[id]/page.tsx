@@ -35,6 +35,7 @@ function BillReviewDetail({ documentId }: { documentId: string }) {
   const load = useCallback(async () => {
     try {
       const d = await api.bill(documentId);
+      setErr(null);
       setDetail(d);
       if (d.bill) {
         const next: Record<string, string> = {};
@@ -52,6 +53,13 @@ function BillReviewDetail({ documentId }: { documentId: string }) {
   useEffect(() => {
     load();
   }, [load]);
+
+  const status = detail?.document.status;
+  useEffect(() => {
+    if (status !== "uploaded" && status !== "extracting") return;
+    const timer = setInterval(load, 2500);
+    return () => clearInterval(timer);
+  }, [status, load]);
 
   useEffect(() => {
     let revoked = false;
@@ -130,7 +138,8 @@ function BillReviewDetail({ documentId }: { documentId: string }) {
     try {
       await api.reextractBill(documentId);
       setMsg("Re-extraction queued.");
-      await load();
+      // The background task sets the status after this response, so reloading now would show the old one.
+      setDetail((d) => (d ? { ...d, document: { ...d.document, status: "extracting" } } : d));
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -138,7 +147,17 @@ function BillReviewDetail({ documentId }: { documentId: string }) {
     }
   }
 
-  if (!detail) return <p className="text-sm text-muted">Loading bill…</p>;
+  if (!detail) {
+    if (!err) return <p className="text-sm text-muted">Loading bill…</p>;
+    return (
+      <div className="space-y-3">
+        <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900">{err}</p>
+        <Link href="/bills" className="text-xs text-muted underline underline-offset-2 hover:text-ink">
+          ← Back to Bills
+        </Link>
+      </div>
+    );
+  }
 
   const { document: doc, bill, lines, extraction } = detail;
   const checks = bill?.checks ?? [];
@@ -253,7 +272,9 @@ function BillReviewDetail({ documentId }: { documentId: string }) {
             </div>
           )}
 
-          <form onSubmit={saveEdits} className="space-y-4 rounded-2xl border border-ink/15 bg-paper p-4">
+          <form onSubmit={saveEdits} className="rounded-2xl border border-ink/15 bg-paper p-4">
+            {/* Locked while extracting: each poll refills the form and would wipe what is being typed. */}
+            <fieldset disabled={doc.status === "uploaded" || doc.status === "extracting"} className="space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-medium">Extracted Fields</h2>
               <button
@@ -293,6 +314,7 @@ function BillReviewDetail({ documentId }: { documentId: string }) {
                 );
               })}
             </div>
+            </fieldset>
           </form>
 
           {lines.length > 0 && (
