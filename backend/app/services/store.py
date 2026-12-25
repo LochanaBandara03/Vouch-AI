@@ -71,7 +71,9 @@ class Store(Protocol):
     # def active_risk_model(self, org_id: str) -> dict | None: ...
     # Optional: a store without it (a test fake) means no reviewer prior. See graph.attach_prior.
     # def reviewed_labels(self, org_id: str) -> list[dict]: ...
-    # Optional, all three: a store without the first two skips the challenge stage (graph.challenge).
+    # Optional, both: a store without them skips the challenge stage (graph.challenge).
+    # def challenge_candidates(self, run_id: str, org_id: str) -> list[dict]: ...
+    # def save_challenges(self, run_id: str, org_id: str, rows: list[dict]) -> None: ...
 
 
 class PgStore:
@@ -180,7 +182,6 @@ class PgStore:
         """The run's pending_review findings, highest risk first, for the challenge stage. Read only."""
         with self.pool.connection() as conn:
             return conn.execute(CHALLENGE_CANDIDATES_SQL, (run_id, org_id)).fetchall()
-
 
     def save_challenges(self, run_id, org_id, rows):
         """Advisory rows only; findings are not touched. The insert selects the finding by id, run and org,
